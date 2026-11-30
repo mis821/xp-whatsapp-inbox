@@ -1191,7 +1191,8 @@ const ERP_BASE = 'https://xpertpack.frappe.cloud';
 const ERP_TYPES = [
   { dt: 'Purchase Invoice', fields: ['name', 'supplier', 'supplier_name', 'posting_date', 'grand_total', 'docstatus', 'is_return', 'bill_no'] },
   { dt: 'Purchase Receipt', fields: ['name', 'supplier', 'supplier_name', 'posting_date', 'grand_total', 'docstatus', 'is_return'] },
-  { dt: 'Journal Entry', fields: ['name', 'posting_date', 'docstatus', 'total_debit', 'voucher_type', 'title'] }
+  { dt: 'Journal Entry', fields: ['name', 'posting_date', 'docstatus', 'total_debit', 'voucher_type', 'title'] },
+  { dt: 'Payment Entry', fields: ['name', 'party_type', 'party', 'party_name', 'posting_date', 'paid_amount', 'docstatus', 'reference_no'] }
 ];
 const ERP_BATCH = 8;                                  // numbers per lookup — keeps each call well under the Worker's 50 sub-requests
 const ERP_FOUND_MS = 6 * 3600000, ERP_MISS_MS = 3600000;
@@ -1213,10 +1214,14 @@ async function erpList(env, t, filters, limit) {
 // ERP's supplier names carry its code: "SHIVANI STEELS-S001477" → "SHIVANI STEELS".
 function plainSupplier(s) { return String(s || '').replace(/\s*-\s*S\d{3,}\s*$/i, '').trim(); }
 function erpInfo(t, d) {
-  return { doctype: t.dt, name: String(d.name), supplier: d.supplier || d.title || '', supplierName: plainSupplier(d.supplier_name || d.supplier || d.title), date: d.posting_date || '',
-           amount: Number(d.grand_total != null ? d.grand_total : d.total_debit) || 0,
-           status: ['Draft', 'Submitted', 'Cancelled'][d.docstatus] || '', isReturn: !!d.is_return, bill: d.bill_no || '' };
+  const party = d.supplier || d.party || d.title || '';
+  return { doctype: t.dt, name: String(d.name), supplier: party, supplierName: plainSupplier(d.supplier_name || d.party_name || party), date: d.posting_date || '',
+           amount: Number(d.grand_total != null ? d.grand_total : d.paid_amount != null ? d.paid_amount : d.total_debit) || 0,
+           status: ['Draft', 'Submitted', 'Cancelled'][d.docstatus] || '', isReturn: !!d.is_return, bill: d.bill_no || '',
+           ref: d.reference_no || '', partyType: d.party_type || (d.supplier ? 'Supplier' : '') };
 }
+// The ERP supplier code in a supplier's name: "MAA GAYATRI POWER & PNEUMATIC TOOLS-S001295" → "S001295".
+export function supplierCode(s) { const m = String(s || '').match(/\bS{1,2}\d{6}\b/i); return m ? m[0].toUpperCase() : ''; }
 
 // nos: document numbers as written in the messages → { number: info | null (not in ERP) }.
 export async function findErpDocs(env, nos) {
@@ -1285,7 +1290,7 @@ async function erpPdf(env, no) {
   if (!erpToken(env)) return json({ error: ERP_NOT_SET }, 503);
   let d;
   try { d = (await findErpDocs(env, [q]))[q]; } catch (e) { return json({ error: e.message }, 502); }
-  if (!d) return json({ error: q + ' was not found in ERP (searched Purchase Invoices, Purchase Receipts and Journal Entries).' }, 404);
+  if (!d) return json({ error: q + ' was not found in ERP (searched Purchase Invoices, Purchase Receipts, Journal Entries and Payment Entries).' }, 404);
   let pdf;
   try { pdf = await erpPdfBytes(env, d); } catch (e) { return json({ error: e.message }, 502); }
   const file = pdfFileName(d);
@@ -1344,6 +1349,14 @@ export function matchSupplierGroup(names, groups) {
 }
 function supplierKey(d, supplier) { return String((d && d.supplier) || supplier || '').trim().toLowerCase(); }
 
+// The group the purchase team listed for this supplier (migrations/0014, keyed by ERP supplier code),
+// if that group is still in the chat list.
+async function listedGroup(env, d) {
+  const code = supplierCode(d && d.supplier);
+  return code ? env.DB.prepare("SELECT s.jid, c.name FROM supplier_groups s JOIN chats c ON c.jid = s.jid AND c.kind = 'group' WHERE s.code = ?")
+    .bind(code).first() : null;
+}
+
 async function docSendInfo(env, no, supplier) {
   no = String(no || '').trim();
   if (!erpToken(env)) throw new Error(ERP_NOT_SET);
@@ -1353,7 +1366,9 @@ async function docSendInfo(env, no, supplier) {
   let map = {};
   try { map = JSON.parse((await getSetting(env, 'reco_groups')) || '{}'); } catch (e) { map = {}; }
   const known = groups.find(g => g.jid === map[supplierKey(d, supplier)]);
+  const listed = known ? null : await listedGroup(env, d);
   const group = known ? { jid: known.jid, name: String(known.name).trim(), count: 1, how: 'remembered' }
+    : listed ? { jid: listed.jid, name: String(listed.name).trim(), count: 1, how: 'list' }
     : Object.assign(matchSupplierGroup([d.supplierName, d.supplier, supplier], groups) || {}, { how: 'matched' });
   const sent = await env.DB.prepare('SELECT t, chat_name FROM doc_sent WHERE doc = ? AND t > 0').bind(docKey(no)).first();
   return { doc: d, file: pdfFileName(d), group: group.jid ? group : null, sent: sent ? { t: sent.t, chatName: sent.chat_name } : null };
@@ -1392,6 +1407,9 @@ async function sendErpDoc(env, o) {
   const d = (await findErpDocs(env, [no]))[no];
   if (!d) throw new Error(no + ' was not found in ERP.');
   if (d.status === 'Cancelled' || d.status === 'Draft') throw new Error(d.name + ' is ' + d.status.toLowerCase() + ' in ERP, so it was not sent.');
+  if (d.doctype === 'Payment Entry' && d.partyType && d.partyType !== 'Supplier') {
+    throw new Error(d.name + ' is a payment to ' + (d.partyType === 'Employee' ? 'an employee' : 'a ' + d.partyType.toLowerCase()) + ', not a supplier, so it was not sent.');
+  }
   const chatName = String(g.name || '').trim(), doc = docKey(no), claimedAt = Date.now();
   // A document goes to a supplier once only. Claim it before sending, so two clicks or two devices
   // cannot both send it; a claim left by a send that never finished lapses after SEND_CLAIM_MS.
@@ -1425,6 +1443,72 @@ async function sendErpDoc(env, o) {
     await setSetting(env, 'reco_groups', JSON.stringify(map));
   }
   return { t: now, chat: jid, chatName, file };
+}
+
+// ===================================================================
+// 💸 Payment Advices — supplier payments and debit notes from ERP
+// ===================================================================
+// The "Payment Advise-Xpertpack" and "Debit Note-…" mails from accounts@ are sent by ERP: their PDFs are
+// ERP's Payment Entries (paid to a supplier) and Purchase Invoice returns. So the tab reads those documents
+// straight from ERP — also the ones that were never mailed — and ERP's own mail log says which were mailed.
+// The list is kept for PA_CACHE_MS; ↻ Refresh asks ERP again.
+const PA_DAYS = [7, 30, 60, 90], PA_CACHE_MS = 10 * 60000;
+const PA_PE = { dt: 'Payment Entry', fields: ['name', 'party', 'party_name', 'posting_date', 'paid_amount', 'reference_no', 'mode_of_payment'] };
+const PA_DN = { dt: 'Purchase Invoice', fields: ['name', 'supplier', 'supplier_name', 'posting_date', 'grand_total', 'bill_no', 'return_against'] };
+const PA_MAIL = { dt: 'Communication', fields: ['reference_doctype', 'reference_name', 'communication_date'] };
+
+export async function getPaymentAdvices(env, days, fresh) {
+  days = PA_DAYS.indexOf(Number(days)) !== -1 ? Number(days) : 30;
+  const out = { days, erp: { connected: !!erpToken(env), base: ERP_BASE }, rows: [], sends: {}, groups: {}, error: '' };
+  if (!out.erp.connected) { out.error = ERP_NOT_SET; return out; }
+  const key = 'pay_advices_' + days;
+  let cache = null;
+  try { cache = JSON.parse((await getSetting(env, key)) || 'null'); } catch (e) { cache = null; }
+  if (!fresh && cache && Date.now() - cache.t < PA_CACHE_MS) { out.rows = cache.rows; out.at = cache.t; }
+  else {
+    try {
+      const since = dayKey(Date.now() - days * DAY);
+      const [pe, dn] = await Promise.all([
+        erpList(env, PA_PE, [['payment_type', '=', 'Pay'], ['party_type', '=', 'Supplier'], ['docstatus', '=', 1], ['posting_date', '>=', since]], 2000),
+        erpList(env, PA_DN, [['is_return', '=', 1], ['docstatus', '=', 1], ['posting_date', '>=', since]], 2000)]);
+      // ERP's mail log: the first time each document was mailed. Not every ERP user may read it.
+      const mailed = {};
+      try {
+        (await erpList(env, PA_MAIL, [['sent_or_received', '=', 'Sent'], ['reference_doctype', 'in', ['Payment Entry', 'Purchase Invoice']],
+          ['communication_date', '>=', since]], 5000)).forEach(c => {
+          const at = String(c.communication_date || '').slice(0, 16);
+          if (at && (!mailed[c.reference_name] || at < mailed[c.reference_name])) mailed[c.reference_name] = at;
+        });
+      } catch (e) { /* the mailed column stays empty */ }
+      const row = (type, doctype, d, supplier, supplierName, amount, extra) => Object.assign({
+        type, doctype, name: String(d.name), supplier, supplierName: plainSupplier(supplierName || supplier), code: supplierCode(supplier),
+        date: d.posting_date || '', amount: Math.abs(Number(amount) || 0), mailed: mailed[d.name] || '' }, extra);
+      out.rows = pe.map(d => row('Payment Advice', 'Payment Entry', d, d.party || '', d.party_name, d.paid_amount,
+          { ref: d.reference_no || '', mode: d.mode_of_payment || '' }))
+        .concat(dn.map(d => row('Debit Note', 'Purchase Invoice', d, d.supplier || '', d.supplier_name, d.grand_total,
+          { bill: d.bill_no || '', against: d.return_against || '' })))
+        .sort((a, b) => (b.date + b.name).localeCompare(a.date + a.name));
+      out.at = Date.now();
+      await setSetting(env, key, JSON.stringify({ t: out.at, rows: out.rows }));
+    } catch (e) {
+      out.error = e.message;
+      if (cache) { out.rows = cache.rows; out.at = cache.t; }
+    }
+  }
+  // The group each supplier's documents go to: the one chosen there before, else the purchase team's list.
+  let map = {};
+  try { map = JSON.parse((await getSetting(env, 'reco_groups')) || '{}'); } catch (e) { map = {}; }
+  const names = {}, listed = {};
+  (await env.DB.prepare("SELECT jid, name FROM chats WHERE kind = 'group'").all()).results.forEach(g => { names[g.jid] = String(g.name || '').trim(); });
+  (await env.DB.prepare('SELECT code, jid FROM supplier_groups').all()).results.forEach(x => { listed[x.code] = x.jid; });
+  out.rows.forEach(r => {
+    if (r.supplier in out.groups) return;
+    const mine = map[r.supplier.toLowerCase()], jid = names[mine] ? mine : names[listed[r.code]] ? listed[r.code] : '';
+    out.groups[r.supplier] = jid ? { jid, name: names[jid], how: jid === mine ? 'remembered' : 'list' } : null;
+  });
+  (await env.DB.prepare('SELECT doc, t, chat_name FROM doc_sent WHERE t > 0').all()).results
+    .forEach(x => { out.sends[x.doc] = { t: x.t, chatName: x.chat_name }; });
+  return out;
 }
 
 // ===================================================================
@@ -1714,6 +1798,7 @@ const RPC = {
   findErpDocs: (env, a) => findErpDocs(env, a[0]),
   getDocSendInfo: (env, a) => docSendInfo(env, a[0], a[1]),
   sendErpDocToGroup: (env, a) => sendErpDoc(env, a[0]),
+  getPaymentAdvices: (env, a) => getPaymentAdvices(env, a[0], a[1]),
   getClaudeRequests: (env) => getRequests(env),
   addClaudeRequest: (env, a) => addRequest(env, a[0], a[1]),
   cancelClaudeRequest: (env, a) => cancelRequest(env, a[0]),

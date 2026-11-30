@@ -278,6 +278,13 @@
   .erp-warn { font-size: 10px; font-weight: 800; color: #fff; background: var(--amber); border-radius: 4px; padding: 1px 5px; }
   .erp-warn.cx { background: var(--red); }
   .erp-miss { font-size: 11px; font-weight: 700; color: var(--red); }
+  /* 💸 Payment Advices */
+  table.rt.pay th, table.rt.pay td { text-align: left; vertical-align: top; }
+  table.rt.pay th.num, table.rt.pay td.num { text-align: right; }
+  .ptype { font-size: 10px; font-weight: 800; border-radius: 4px; padding: 2px 6px; text-transform: uppercase; letter-spacing: .3px; white-space: nowrap; }
+  .ptype.pa { background: #dcfce7; color: #166534; } .ptype.dn { background: #fee2e2; color: #991b1b; }
+  @media (prefers-color-scheme: dark) { .ptype.pa { background: #14321f; color: #86efac; } .ptype.dn { background: #3b1414; color: #fca5a5; } }
+  .pgrp { font-size: 12px; } .pgrp.none { color: var(--sub); font-style: italic; }
 </style>
 </head>
 <body>
@@ -285,6 +292,7 @@
     <button class="tab active" data-view="zaroori">⭐ Priority <span class="badge" id="b-zar"></span></button>
     <button class="tab" data-view="tasks">📋 Task List <span class="badge" id="b-tasks"></span></button>
     <button class="tab" data-view="reco">🧾 Reconciliation <span class="badge" id="b-reco"></span></button>
+    <button class="tab" data-view="pay">💸 Payment Advices <span class="badge" id="b-pay"></span></button>
     <button class="tab" data-view="owners">👑 Owners <span class="badge" id="b-owners"></span></button>
     <button class="tab" data-view="kaam">✅ Work List <span class="badge" id="b-kaam"></span></button>
     <button class="tab" data-view="review">🌆 Daily Review</button>
@@ -349,6 +357,29 @@
     <div id="rerp"></div>
     <div class="count" id="rcount"></div>
     <div id="rlist"><div class="empty">Loading…</div></div>
+  </section>
+
+  <!-- ============ PAYMENT ADVICES (supplier payments and debit notes from ERP) ============ -->
+  <section id="v-pay" hidden>
+    <p class="viewnote">Payment advices (payments to suppliers) and debit notes, straight from ERP — the same documents accounts@ mails
+      as "Payment Advise-Xpertpack" and "Debit Note-Rate Difference/Rejection/ Short Received.". <b>⬇ PDF</b> downloads the document;
+      <b>📤 Send to group</b> sends its PDF to the supplier's XPP group on WhatsApp after you check the group and the message.
+      Each document is sent <b>once only</b> — after that its row shows <b>✓ Sent</b>.</p>
+    <div class="toolbar">
+      <input type="search" id="pq" placeholder="Search supplier, document number, reference or bill number…">
+      <select id="pdays" title="How far back to look">
+        <option value="7">Last 7 days</option>
+        <option value="30" selected>Last 30 days</option>
+        <option value="60">Last 60 days</option>
+        <option value="90">Last 90 days</option>
+      </select>
+      <button class="btn" id="payRefresh" title="Ask ERP again now">↻ Refresh</button>
+      <button class="btn" id="payCsv" title="Download the rows shown below">⬇ Excel</button>
+    </div>
+    <div class="chips" id="pchips"></div>
+    <div id="perp"></div>
+    <div class="count" id="pcount"></div>
+    <div id="plist"><div class="empty">Loading…</div></div>
   </section>
 
   <!-- ============ OWNERS ============ -->
@@ -1154,7 +1185,7 @@
   // The PDF comes through the Worker (which holds the ERP key) and is saved straight away.
   function erpDownload(no) {
     if (DL[no]) return;
-    DL[no] = true; renderReco();
+    DL[no] = true; renderDocs();
     fetch('/erp/pdf?no=' + encodeURIComponent(no), { credentials: 'same-origin' }).then(function (res) {
       if (res.status === 401) { location.replace('/?locked=1'); throw new Error('Please sign in again.'); }
       if (!res.ok || (res.headers.get('content-type') || '').indexOf('application/pdf') === -1) {
@@ -1168,8 +1199,146 @@
         setTimeout(function () { URL.revokeObjectURL(u); }, 30000);
         toast('⬇ Downloaded ' + name);
       });
-    }).catch(function (e) { showError(e); }).then(function () { delete DL[no]; renderReco(); });
+    }).catch(function (e) { showError(e); }).then(function () { delete DL[no]; renderDocs(); });
   }
+  function renderDocs() { renderReco(); renderPay(); }
+
+  // ---------- 💸 Payment Advices ----------
+  var PAY = null, PQ = '', PF = 'all', PDAYS = 30, PAY_BUSY = false;
+  function loadPay(fresh) {
+    if (PAY_BUSY) return;
+    PAY_BUSY = true;
+    if (fresh) $('perp').innerHTML = '<div class="banner">↻ Asking ERP…</div>';
+    rpc('getPaymentAdvices', [PDAYS, !!fresh], function (d) {
+      PAY_BUSY = false; PAY = d; renderPay();
+      if (fresh && !d.error) toast('↻ Updated from ERP');
+    }, function (e) {
+      PAY_BUSY = false;
+      if (!PAY) $('plist').innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; else $('perp').innerHTML = '<div class="banner red">⚠️ ' + esc(e.message) + '</div>';
+    });
+  }
+  function rupees(n) { return Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 }); }
+  function paySent(r) { return PAY && PAY.sends ? PAY.sends[docKeyC(r.name)] : null; }
+  function payDate(s) { var m = String(s || '').match(/^(\d{4})-(\d\d)-(\d\d)/); return m ? m[3] + '-' + m[2] + '-' + m[1] : String(s || ''); }
+  function payVisible() {
+    if (!PAY) return [];
+    var q = PQ.toLowerCase();
+    return PAY.rows.filter(function (r) {
+      if (PF === 'pa' && r.type !== 'Payment Advice') return false;
+      if (PF === 'dn' && r.type !== 'Debit Note') return false;
+      if (PF === 'unsent' && paySent(r)) return false;
+      if (PF === 'sent' && !paySent(r)) return false;
+      return !q || [r.supplier, r.name, r.ref, r.bill, r.against].join(' ').toLowerCase().indexOf(q) !== -1;
+    });
+  }
+  // The message that goes with the PDF — editable before sending.
+  function payCaption(r) {
+    var s = 'Dear Sir/Madam,\nPlease find attached our ' + (r.type === 'Debit Note' ? 'debit note ' : 'payment advice ') + r.name +
+      ' dated ' + payDate(r.date) + ' for ₹' + rupees(r.amount);
+    if (r.type === 'Debit Note') s += (r.bill ? ' (against your bill no. ' + r.bill + ')' : '') + '.\nPlease share the corresponding credit note.';
+    else s += (r.ref && !/^cash$/i.test(r.ref) ? ' (reference no. ' + r.ref + ')' : '') + '.';
+    return s + '\n\nRegards,\nAccounts Team, XpertPack';
+  }
+  function renderPay() {
+    if (!PAY) return;
+    var unsent = PAY.rows.filter(function (r) { return !paySent(r); });
+    $('b-pay').textContent = unsent.length || '';
+    if (VIEW !== 'pay') return;
+    var n = function (f) { return PAY.rows.filter(f).length; };
+    $('pchips').innerHTML = [['all', 'All', PAY.rows.length], ['pa', 'Payment advices', n(function (r) { return r.type === 'Payment Advice'; })],
+      ['dn', 'Debit notes', n(function (r) { return r.type === 'Debit Note'; })], ['unsent', 'Not sent to group', unsent.length],
+      ['sent', '✓ Sent to group', PAY.rows.length - unsent.length]].map(function (ch) {
+      return '<button class="chip' + (PF === ch[0] ? ' active' : '') + '" data-act="pf" data-f="' + ch[0] + '">' + esc(ch[1]) + '<span class="c">' + ch[2] + '</span></button>';
+    }).join('');
+    $('perp').innerHTML = !PAY.erp.connected
+      ? '<div class="banner amber">🔌 <b>ERP is not connected yet.</b> Add the GitHub secret <b>ERP_API_TOKEN</b> to the xp-whatsapp-inbox repository and run <b>Actions → Deploy</b>.</div>'
+      : PAY.error ? '<div class="banner red">⚠️ ' + esc(PAY.error) + (PAY.rows.length ? ' — showing the list from ' + esc(fullTime(PAY.at)) + '.' : '') +
+        ' <a href="#" data-act="pay-refresh">Try again</a></div>' : '';
+    var list = payVisible(), amt = 0, sup = {};
+    list.forEach(function (r) { amt += r.amount; sup[r.supplier] = 1; });
+    $('pcount').textContent = list.length + (list.length === 1 ? ' document' : ' documents') + ' · ' + Object.keys(sup).length +
+      (Object.keys(sup).length === 1 ? ' supplier' : ' suppliers') + ' · ₹' + inr(Math.round(amt)) + (PAY.at ? ' · from ERP at ' + fmtTime(PAY.at) : '');
+    if (!list.length) {
+      $('plist').innerHTML = '<div class="empty">' + (PQ ? 'Nothing matches your search.' : PF === 'unsent' ? 'Everything here has been sent to its group 🎉'
+        : 'No payment advices or debit notes in this period.') + '</div>';
+      return;
+    }
+    var h = '<div class="rwrap"><table class="rt pay"><thead><tr><th>S.No.</th><th>Type</th><th>Supplier Name</th><th>Date</th><th class="num">Amount (₹)</th>' +
+      '<th>Document</th><th>Mailed by ERP</th><th>WhatsApp group</th><th>Send</th></tr></thead><tbody>';
+    list.forEach(function (r, i) {
+      var g = PAY.groups[r.supplier], sn = paySent(r), slug = r.doctype.toLowerCase().replace(/ /g, '-');
+      h += '<tr><td>' + (i + 1) + '</td>' +
+        '<td><span class="ptype ' + (r.type === 'Debit Note' ? 'dn' : 'pa') + '">' + esc(r.type) + '</span></td>' +
+        '<td><b>' + esc(r.supplier) + '</b></td><td>' + esc(payDate(r.date)) + '</td><td class="num">' + rupees(r.amount) + '</td>' +
+        '<td><div class="erpc"><a class="erp-link" target="_blank" rel="noopener" href="' + esc(PAY.erp.base + '/app/' + slug + '/' + encodeURIComponent(r.name)) +
+          '" title="Open in ERP">' + esc(r.name) + ' ↗</a>' +
+          '<button class="btn sm pri" data-act="erp-pdf" data-no="' + esc(r.name) + '"' + (DL[r.name] ? ' disabled>Downloading…' : '>⬇ PDF') + '</button></div>' +
+          '<div class="meta">' + esc(r.type === 'Debit Note' ? (r.bill ? 'Their bill no. ' + r.bill : '') : r.ref ? 'Ref. ' + r.ref : '') + '</div></td>' +
+        '<td>' + (r.mailed ? '✉️ ' + esc(payDate(r.mailed.slice(0, 10)) + r.mailed.slice(10)) : '<span class="meta">—</span>') + '</td>' +
+        '<td>' + (g ? '<span class="pgrp">' + esc(g.name) + '</span>' : '<span class="pgrp none">Choose when sending</span>') + '</td>' +
+        '<td>' + (sn ? '<span class="erp-sent" title="Sent to ' + esc(sn.chatName) + ' on ' + esc(fullTime(sn.t)) + '">✓ Sent · ' + esc(fmtTime(sn.t)) + '</span>'
+          : '<button class="btn sm send" data-act="pay-send" data-no="' + esc(r.name) + '" title="Send this PDF to the supplier\'s WhatsApp group">📤 Send to group</button>') + '</td></tr>';
+    });
+    $('plist').innerHTML = h + '</tbody></table></div>';
+  }
+  // Same flow as Reconciliation: the server finds the document and the group (chosen before, the purchase
+  // team's list, or matched from the supplier name); the user checks both and the message, then sends once.
+  function openSendPay(no, el) {
+    var r = PAY ? PAY.rows.filter(function (x) { return x.name === no; })[0] : null;
+    if (!r || !D) return;
+    call('getDocSendInfo', [no, r.supplier], function (x) {
+      PAY.sends = PAY.sends || {};
+      if (x.sent) {
+        PAY.sends[docKeyC(no)] = x.sent; renderPay();
+        toast('✓ ' + no + ' was already sent to ' + x.sent.chatName + ' on ' + fullTime(x.sent.t));
+        return;
+      }
+      var g = x.group;
+      var hint = !g ? 'No WhatsApp group is listed for <b>' + esc(r.supplier) + '</b> and none matched its name — please find and choose it.'
+        : g.how === 'remembered' ? 'This is the group you used for this supplier before.'
+        : g.how === 'list' ? 'From the supplier group list (ERP code ' + esc(r.code) + ').'
+        : g.count > 1 ? '<b>' + g.count + ' groups</b> match the supplier name equally well — please check this is the right one.'
+        : 'Picked from the supplier name in ERP — please check it is the right group.';
+      openModal('📤 Send ' + no + ' to the supplier',
+        '<div class="quote">📄 <b>' + esc(x.file) + '</b><br>' + esc(r.type) + ' ' + esc(no) + ' · ' + esc(r.supplier) + ' · ₹' + rupees(r.amount) + '</div>' +
+        '<label>Find group</label><input type="text" id="n-find" placeholder="Type a name…">' +
+        '<label>Send to group</label><select id="n-group">' + groupOptions('', g ? g.jid : '') + '</select>' +
+        '<p class="hint">' + hint + '</p>' +
+        '<label>Message with the PDF</label><textarea id="n-text" rows="8">' + esc(payCaption(r)) + '</textarea>' +
+        '<p class="hint">The PDF goes to the group from the office number (through WaSender), once only — after that the row shows ✓ Sent. ' +
+          'The group you choose is remembered for this supplier.</p>',
+        '📤 Send PDF', function (btn) {
+          var jid = $('n-group').value, msg = $('n-text').value.trim();
+          if (!jid) { $('modalErr').textContent = 'Please choose the supplier\'s group.'; return; }
+          btn.disabled = true; btn.textContent = 'Sending…'; $('modalErr').textContent = '';
+          rpc('sendErpDocToGroup', [{ no: no, jid: jid, caption: msg, supplier: r.supplier }], function (res) {
+            PAY.sends[docKeyC(no)] = { t: res.t, chatName: res.chatName };
+            PAY.groups[r.supplier] = { jid: jid, name: res.chatName, how: 'remembered' };
+            if (RECO && RECO.sends) RECO.sends[docKeyC(no)] = { t: res.t, chatName: res.chatName };
+            closeModal(); toast('📤 ' + no + ' sent to ' + res.chatName); renderPay();
+          }, function (e) {
+            $('modalErr').textContent = e.message;
+            if (/already sent|being sent/.test(e.message)) { btn.textContent = '✓ Already sent'; loadPay(false); return; }
+            btn.disabled = false; btn.textContent = '📤 Send PDF';
+          });
+        });
+    }, el);
+  }
+  function payCsv() {
+    var rows = [['S.No.', 'Type', 'Supplier Name', 'ERP supplier code', 'Date', 'Amount (Rs)', 'Document', 'Reference / bill no.', 'Mailed by ERP',
+                 'WhatsApp group', 'Sent to group', 'Sent at']];
+    payVisible().forEach(function (r, i) {
+      var g = PAY.groups[r.supplier], sn = paySent(r);
+      rows.push([i + 1, r.type, r.supplier, r.code, payDate(r.date), r.amount, r.name, r.type === 'Debit Note' ? r.bill : r.ref, r.mailed,
+                 g ? g.name : '', sn ? sn.chatName : '', sn ? fullTime(sn.t) : '']);
+    });
+    if (rows.length < 2) { toast('Nothing to download'); return; }
+    var blob = new Blob(['\ufeff' + rows.map(function (r) { return r.map(csvCell).join(','); }).join('\r\n')], { type: 'text/csv;charset=utf-8' });
+    var u = URL.createObjectURL(blob), a = document.createElement('a');
+    a.href = u; a.download = 'xp-payment-advices-' + todayKey() + '.csv'; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(u); }, 30000);
+  }
+
   function csvCell(v) {
     var s = String(v == null ? '' : v);
     var lead = /^[=+\-@]/.test(s);
@@ -1969,8 +2138,9 @@
     VIEW = v;
     store('view', v);
     document.querySelectorAll('nav.views .tab').forEach(function (b) { b.classList.toggle('active', b.dataset.view === v); });
-    ['zaroori', 'tasks', 'reco', 'owners', 'inbox', 'kaam', 'review', 'report', 'claude', 'setup'].forEach(function (k) { $('v-' + k).hidden = k !== v; });
+    ['zaroori', 'tasks', 'reco', 'pay', 'owners', 'inbox', 'kaam', 'review', 'report', 'claude', 'setup'].forEach(function (k) { $('v-' + k).hidden = k !== v; });
     if (v === 'reco') { if (RECO) renderReco(); loadReco(); }
+    if (v === 'pay') { if (PAY) renderPay(); loadPay(false); }
     if (v === 'setup') loadSetup();
     if (v === 'report') loadReport();
     if (v === 'claude') loadClaude();
@@ -2018,6 +2188,9 @@
     else if (a === 'rf') { RF = el.dataset.f; renderReco(); erpLookupNext(); }
     else if (a === 'erp-pdf') erpDownload(el.dataset.no);
     else if (a === 'erp-send') openSendDoc(el.dataset.no, el.dataset.k, el);
+    else if (a === 'pay-send') openSendPay(el.dataset.no, el);
+    else if (a === 'pf') { PF = el.dataset.f; renderPay(); }
+    else if (a === 'pay-refresh') loadPay(true);
     else if (a === 'erp-retry') { ERP_ERR = ''; renderReco(); erpLookupNext(); }
     else if (a === 'reco-done' || a === 'reco-undo') {
       var rt = recoTask(el.dataset.k), rdone = a === 'reco-done';
@@ -2102,6 +2275,10 @@
   $('tq').addEventListener('input', function () { TQ = this.value.trim(); if (D) renderTaskList(); });
   $('rq').addEventListener('input', function () { RQ = this.value.trim(); renderReco(); });
   $('recoCsv').addEventListener('click', recoCsv);
+  $('pq').addEventListener('input', function () { PQ = this.value.trim(); renderPay(); });
+  $('pdays').addEventListener('change', function () { PDAYS = Number(this.value) || 30; PAY = null; $('plist').innerHTML = '<div class="empty">Loading…</div>'; loadPay(false); });
+  $('payRefresh').addEventListener('click', function () { loadPay(true); });
+  $('payCsv').addEventListener('click', payCsv);
   $('oq').addEventListener('input', function () { OQ = this.value.trim(); if (D) renderOwners(); });
   $('q').addEventListener('input', function () {
     Q = this.value.trim(); HITS = null;

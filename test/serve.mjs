@@ -7,20 +7,31 @@ const ROOT = new URL('..', import.meta.url).pathname;
 const ME_LID = '123450000000001', ME_PN = '919999900000';
 const groups = [['G1@g.us', 'XPP | Jyoti Timbers | Orders & Bills'], ['G2@g.us', 'Internal Payment Request'], ['G3@g.us', 'XP Store Ops'],
   ['G4@g.us', 'XPP | Maruti Paper'], ['G6@g.us', 'XPP | Shivani Steel'], ['G7@g.us', 'Daily holding vehicles update'],
-  ['G8@g.us', 'XPP | Bhagwati Kripa paper (Reel)'], ['G9@g.us', 'Vendor payment']];
-// A made-up ERPNext for the 🧾 Reconciliation tab: a few debit notes, and a one-page PDF.
-const ERP = { 'Purchase Invoice': ['PRET-2627-00031', 'PRET-HR-26270013', 'PRET-25-00168', 'PRET-25-00170'], 'Purchase Receipt': [],
-  'Journal Entry': ['PRET-GJ-26270003'] };
+  ['G8@g.us', 'XPP | Bhagwati Kripa paper (Reel)'], ['G9@g.us', 'Vendor payment'], ['120363360991267943@g.us', 'XPP | Shivani Steel ']];
+// A made-up ERPNext for the 🧾 Reconciliation and 💸 Payment Advices tabs: a few documents, and a one-page PDF.
+const ago = n => new Date(Date.now() - n * 86400000 + 19800000).toISOString().slice(0, 10);
+const dn = name => ({ name, supplier: (name.startsWith('PRET-25') ? 'Maruti Paper Mills Pvt Ltd' : 'Shivani Steels') + '-S000123',
+  supplier_name: name.startsWith('PRET-25') ? 'Maruti Paper Mills Pvt Ltd' : 'Shivani Steels', posting_date: '2026-06-18', grand_total: 5499, total_debit: 5499,
+  is_return: 1, docstatus: name.includes('HR') ? 2 : 1 });
+const pe = (name, party, days, amt, ref, type = 'Supplier') => ({ name, payment_type: 'Pay', party_type: type, party, party_name: party, posting_date: ago(days),
+  paid_amount: amt, reference_no: ref, mode_of_payment: ref === 'Cash' ? 'Cash' : 'On-line/NEFT/RTGS/Transfer', docstatus: 1 });
+const ERP = {
+  'Purchase Invoice': ['PRET-2627-00031', 'PRET-HR-26270013', 'PRET-25-00168', 'PRET-25-00170'].map(dn).concat([
+    { name: 'PRET-HR-26270073', supplier: 'Bhagwati kripa paper mills private Limited-S001287', supplier_name: 'Bhagwati kripa paper mills private Limited-S001287',
+      posting_date: ago(0), grand_total: -67987.5, is_return: 1, docstatus: 1, bill_no: '26', return_against: 'PINV-HR-26272040' }]),
+  'Purchase Receipt': [], 'Journal Entry': [{ name: 'PRET-GJ-26270003', posting_date: '2026-09-23', total_debit: 99768, title: 'Shanker', docstatus: 1 }],
+  'Payment Entry': [pe('PE-HR-261309', 'Maruti Paper Limited-S001374', 1, 1960, 'YESMS63280138531'), pe('PE-HR-261310', 'SHIVANI STEELS-S001477', 2, 245000, 'YESMS63280138999'),
+    pe('PE-HR-261298', 'Tech Ovn Private Limited-S002654', 4, 18500.5, 'YESMS63280137000'), pe('PE-HR-261347', 'Bharat_Petty Cash', 0, 19188, 'Cash', 'Employee')],
+  Communication: [{ sent_or_received: 'Sent', reference_doctype: 'Payment Entry', reference_name: 'PE-HR-261309', communication_date: ago(1) + ' 13:05:36.2' },
+    { sent_or_received: 'Sent', reference_doctype: 'Payment Entry', reference_name: 'PE-HR-261298', communication_date: ago(3) + ' 11:40:01.0' },
+    { sent_or_received: 'Sent', reference_doctype: 'Purchase Invoice', reference_name: 'PRET-HR-26270073', communication_date: ago(0) + ' 18:13:47.7' }] };
 const PDF = '%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj 3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 144]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF';
 function fakeErp(u) {
   if (u.pathname.startsWith('/api/resource/')) {
-    const dt = decodeURIComponent(u.pathname.slice(14)), [[, op, val]] = JSON.parse(u.searchParams.get('filters'));
-    const re = new RegExp('^' + String(val).split('%').map(x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$', 'i');
-    const data = (ERP[dt] || []).filter(n => op === 'in' ? val.includes(n) : re.test(n))
-      .map(name => ({ name, supplier: (name.startsWith('PRET-25') ? 'Maruti Paper Mills Pvt Ltd' : 'Shivani Steels') + '-S000123',
-        supplier_name: name.startsWith('PRET-25') ? 'Maruti Paper Mills Pvt Ltd' : 'Shivani Steels', posting_date: '2026-06-18', grand_total: 5499, total_debit: 5499,
-        is_return: 1, docstatus: name.includes('HR') ? 2 : 1 }));
-    return new Response(JSON.stringify({ data }));
+    const dt = decodeURIComponent(u.pathname.slice(14)), filters = JSON.parse(u.searchParams.get('filters'));
+    const ok = x => filters.every(([f, op, val]) => op === 'in' ? val.includes(x[f]) : op === '=' ? x[f] === val : op === '>=' ? String(x[f]) >= String(val)
+      : new RegExp('^' + String(val).split('%').map(y => y.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$', 'i').test(x[f]));
+    return new Response(JSON.stringify({ data: (ERP[dt] || []).filter(ok) }));
   }
   return new Response(PDF, { headers: { 'content-type': 'application/pdf' } });
 }

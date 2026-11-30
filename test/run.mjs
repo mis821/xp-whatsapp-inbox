@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { makeD1 } from './d1.mjs';
-import { makeWorker, dayKey, parseKaam, shortParty, briefText, flagReasons, ownerOf, taskKey, paymentChats, parseRecoTask, docKey, matchSupplierGroup } from '../src/app.js';
+import { makeWorker, dayKey, parseKaam, shortParty, briefText, flagReasons, ownerOf, taskKey, paymentChats, parseRecoTask, docKey, matchSupplierGroup, supplierCode } from '../src/app.js';
 
 const ROOT = new URL('..', import.meta.url).pathname;
 const ME_PN = '919999900000', ME_LID = '123450000000001';
@@ -662,12 +662,17 @@ await rpc('setWaLockMinutes', 15);
     if (erpDown) return new Response('{"exc_type":"AuthenticationError"}', { status: erpDown });
     if (u.pathname.startsWith('/api/resource/')) {
       const dt = decodeURIComponent(u.pathname.slice('/api/resource/'.length));
-      const [[field, op, val]] = JSON.parse(u.searchParams.get('filters'));
-      assert.equal(field, 'name');
-      const re = op === 'like' ? new RegExp('^' + val.split('%').map(s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$', 'i') : null;
+      const filters = JSON.parse(u.searchParams.get('filters'));
+      const ok = x => filters.every(([field, op, val]) => {
+        const v = x[field];
+        if (op === 'in') return val.includes(v);
+        if (op === 'like') return new RegExp('^' + val.split('%').map(s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$', 'i').test(v);
+        if (op === '=') return v === val;
+        if (op === '>=') return String(v) >= String(val);
+        throw new Error('the fake ERP has no operator ' + op);
+      });
       const fields = JSON.parse(u.searchParams.get('fields'));
-      const data = (ERP[dt] || []).filter(x => op === 'in' ? val.includes(x.name) : re.test(x.name))
-        .map(x => Object.fromEntries(fields.map(f => [f, x[f]])));
+      const data = (ERP[dt] || []).filter(ok).map(x => Object.fromEntries(fields.map(f => [f, x[f]])));
       return new Response(JSON.stringify({ data }));
     }
     if (u.pathname === '/api/method/frappe.utils.print_format.download_pdf') {
@@ -686,7 +691,7 @@ await rpc('setWaLockMinutes', 15);
   assert.equal(found['PRET-GJ-26270003'].doctype, 'Journal Entry', 'other document types are searched too');
   assert.equal(found['PRET-GJ-26270003'].amount, 99768);
   assert.equal(found.PRET262700087, null, 'not in ERP');
-  assert.ok(erpCalls.length <= 3 + 2 * 3, 'one exact call per type, then a pattern search only for numbers not found: ' + erpCalls.length);
+  assert.ok(erpCalls.length <= 4 + 2 * 4, 'one exact call per type, then a pattern search only for numbers not found: ' + erpCalls.length);
   erpCalls.length = 0;
   await rpc('findErpDocs', ['PRET262700031', 'PRET262700087']);
   assert.equal(erpCalls.length, 0, 'answers are cached');
@@ -785,8 +790,62 @@ await rpc('setWaLockMinutes', 15);
   assert.ok(again.open, 'reopened by the reminder');
   assert.equal(again.rows.length, 3, 'documents still come from the task message, not the reminder');
   await rpc('markWaFlags', again.openIds.concat(rc.tasks.find(t => t.supplier === 'Shanker').openIds), true);
+
+  // 💸 Payment Advices: supplier payments and debit notes straight from ERP, with ERP's mail log.
+  assert.equal(supplierCode('MAA GAYATRI POWER & PNEUMATIC TOOLS-S001295'), 'S001295');
+  assert.equal(supplierCode('Arihant Gold Plast Pvt Ltd., Silvasa--S000017'), 'S000017');
+  assert.equal(supplierCode('Yashraj Battery-SS002281'), 'SS002281');
+  assert.equal(supplierCode('EMP-00340'), '');
+  const ago = n => dayKey(Date.now() - n * 86400000);
+  const MAA = 'MAA GAYATRI POWER & PNEUMATIC TOOLS-S001295';
+  ERP['Payment Entry'] = [
+    { name: 'PE-HR-261309', payment_type: 'Pay', party_type: 'Supplier', party: MAA, party_name: MAA, posting_date: ago(2), paid_amount: 1960, reference_no: 'YESMS63280138531', mode_of_payment: 'On-line/NEFT/RTGS/Transfer', docstatus: 1 },
+    { name: 'PE-HR-261347', payment_type: 'Pay', party_type: 'Employee', party: 'EMP-00340', party_name: 'Bharat_Petty Cash', posting_date: ago(0), paid_amount: 19188, reference_no: 'Cash', docstatus: 1 },
+    { name: 'PE-HR-261100', payment_type: 'Pay', party_type: 'Supplier', party: 'Tech Ovn Private Limited-S002654', party_name: 'Tech Ovn Private Limited-S002654', posting_date: ago(45), paid_amount: 500, docstatus: 1 },
+    { name: 'PE-HR-261200', payment_type: 'Pay', party_type: 'Supplier', party: MAA, party_name: MAA, posting_date: ago(1), paid_amount: 900, docstatus: 2 },
+    { name: 'PE-HR-261210', payment_type: 'Receive', party_type: 'Supplier', party: MAA, party_name: MAA, posting_date: ago(1), paid_amount: 50, docstatus: 1 }];
+  ERP['Purchase Invoice'].push({ name: 'PRET-HR-26270073', supplier: 'SHREE SALASAR BIO FUEL UDHYOG-S001634', supplier_name: 'SHREE SALASAR BIO FUEL UDHYOG-S001634',
+    posting_date: ago(1), grand_total: -67987.5, docstatus: 1, is_return: 1, bill_no: '26', return_against: 'PINV-HR-26272040' });
+  ERP.Communication = [
+    { sent_or_received: 'Sent', reference_doctype: 'Payment Entry', reference_name: 'PE-HR-261309', communication_date: ago(1) + ' 09:00:00.1' },
+    { sent_or_received: 'Sent', reference_doctype: 'Payment Entry', reference_name: 'PE-HR-261309', communication_date: ago(2) + ' 13:05:36.271' },
+    { sent_or_received: 'Received', reference_doctype: 'Purchase Invoice', reference_name: 'PRET-HR-26270073', communication_date: ago(1) + ' 10:00:00' }];
+  env.DB.raw.prepare("INSERT INTO chats (jid, name, kind) VALUES ('120363391938907399@g.us', 'XPP l Maa Gayatri Power & Pneumatic', 'group')").run();
+  erpCalls.length = 0;
+  let pa = await rpc('getPaymentAdvices', 30);
+  assert.equal(pa.days, 30);
+  assert.deepEqual(pa.rows.map(x => x.name), ['PRET-HR-26270073', 'PE-HR-261309'], 'supplier payments and debit notes of the period, newest first');
+  assert.deepEqual([pa.rows[1].type, pa.rows[1].supplier, pa.rows[1].supplierName, pa.rows[1].code, pa.rows[1].amount, pa.rows[1].ref, pa.rows[1].mailed],
+    ['Payment Advice', MAA, 'MAA GAYATRI POWER & PNEUMATIC TOOLS', 'S001295', 1960, 'YESMS63280138531', ago(2) + ' 13:05'], 'the first mail is shown');
+  assert.deepEqual([pa.rows[0].type, pa.rows[0].amount, pa.rows[0].bill, pa.rows[0].mailed], ['Debit Note', 67987.5, '26', ''], 'a received mail is not a mailed document');
+  assert.deepEqual(pa.groups[MAA], { jid: '120363391938907399@g.us', name: 'XPP l Maa Gayatri Power & Pneumatic', how: 'list' }, 'the group from the supplier list');
+  assert.equal(pa.groups['SHREE SALASAR BIO FUEL UDHYOG-S001634'] && pa.groups['SHREE SALASAR BIO FUEL UDHYOG-S001634'].jid ? 'listed' : 'none', 'none', 'a listed group that is not in the chats is not offered');
+  assert.equal(erpCalls.length, 3, 'payments, debit notes and the mail log: ' + erpCalls.join(' | '));
+  erpCalls.length = 0;
+  await rpc('getPaymentAdvices', 30);
+  assert.equal(erpCalls.length, 0, 'the list is kept for a few minutes');
+  assert.equal((await rpc('getPaymentAdvices', 12345)).days, 30, 'an unknown period falls back to 30 days');
+  assert.deepEqual((await rpc('getPaymentAdvices', 90, true)).rows.map(x => x.name), ['PRET-HR-26270073', 'PE-HR-261309', 'PE-HR-261100'], '90 days reaches further back');
+  erpDown = 500;
+  pa = await rpc('getPaymentAdvices', 30, true);
+  assert.match(pa.error, /ERP did not answer/);
+  assert.equal(pa.rows.length, 2, 'when ERP is down the last list is shown');
+  erpDown = 0;
+  info = await rpc('getDocSendInfo', 'PE-HR-261309', MAA);
+  assert.deepEqual([info.doc.doctype, info.group.jid, info.group.how, info.file],
+    ['Payment Entry', '120363391938907399@g.us', 'list', 'PE-HR-261309 - MAA GAYATRI POWER & PNEUMATIC TOOLS.pdf']);
+  await assert.rejects(rpc('sendErpDocToGroup', { no: 'PE-HR-261347', jid: 'GSS@g.us' }), /PE-HR-261347 is a payment to an employee, not a supplier, so it was not sent/);
+  await assert.rejects(rpc('sendErpDocToGroup', { no: 'PE-HR-261200', jid: 'GSS@g.us' }), /cancelled in ERP/);
+  await rpc('sendErpDocToGroup', { no: 'PE-HR-261309', jid: '120363391938907399@g.us', caption: 'Dear Sir/Madam,\nPlease find attached our payment advice.', supplier: MAA });
+  assert.deepEqual([sent.at(-1).to, sent.at(-1).fileName], ['120363391938907399@g.us', 'PE-HR-261309 - MAA GAYATRI POWER & PNEUMATIC TOOLS.pdf']);
+  assert.equal(uploads.at(-1).body, '%PDF-1.4 Payment Entry PE-HR-261309', 'the Payment Entry PDF from ERP');
+  pa = await rpc('getPaymentAdvices', 30);
+  assert.equal(pa.sends.PEHR261309.chatName, 'XPP l Maa Gayatri Power & Pneumatic', 'the row shows ✓ Sent');
+  assert.equal(pa.groups[MAA].how, 'remembered');
+  await assert.rejects(rpc('sendErpDocToGroup', { no: 'PE-HR-261309', jid: '120363391938907399@g.us' }), /already sent/, 'once only');
   globalThis.fetch = baseFetch;
   delete env.ERP_API_TOKEN;
+  assert.match((await rpc('getPaymentAdvices', 30)).error, /ERP_API_TOKEN/, 'without the key the tab says how to connect ERP');
 }
 
 // speed: 30k messages over 260 chats, then one inbox load

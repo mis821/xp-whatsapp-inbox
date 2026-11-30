@@ -3,6 +3,8 @@
 //   ACTION=update ID=… STATUS=… REPLY=…    → set a request's status and Claude's note
 //   ACTION=sessions SESSIONS='[{"id","title","updated"}]' → the conversations offered on the dashboard
 //   ACTION=groups                          → every WhatsApp group name, as JSON (read only)
+//   ACTION=erplist NAME=doctype TEXT='{"fields":[…],"filters":[…],"order":"…","limit":N}'
+//                                          → rows of one ERP doctype, as JSON (read only; for looking things up)
 //   ACTION=grouplist                       → every WhatsApp group with its JID, and ERP's supplier list (name and code),
 //                                            for a supplier ↔ group sheet (read only; nothing is sent to anyone)
 //   ACTION=rename GROUP=… NAME=…           → rename one WhatsApp group (exact current name) through WaSender
@@ -73,6 +75,17 @@ if (ACTION === 'list') {
 } else if (ACTION === 'groups') {
   const rows = d1("SELECT name FROM chats WHERE kind = 'group' AND name IS NOT NULL ORDER BY name COLLATE NOCASE");
   console.log('GROUPS_JSON ' + JSON.stringify(rows.map(r => r.name)));
+} else if (ACTION === 'erplist') {
+  const token = String(process.env.ERP_API_TOKEN || '').trim();
+  if (!token) throw new Error('ERP_API_TOKEN is not set');
+  const doctype = (process.env.NAME || '').trim(), q = JSON.parse(process.env.TEXT || '{}');
+  if (!/^[A-Za-z ]{2,60}$/.test(doctype)) throw new Error('NAME must be an ERP doctype, e.g. Payment Entry');
+  const url = 'https://xpertpack.frappe.cloud/api/resource/' + encodeURIComponent(doctype) +
+    '?fields=' + encodeURIComponent(JSON.stringify(q.fields || ['name'])) + '&filters=' + encodeURIComponent(JSON.stringify(q.filters || [])) +
+    '&order_by=' + encodeURIComponent(q.order || 'modified desc') + '&limit_page_length=' + Math.min(Math.max(Number(q.limit) || 20, 1), 500);
+  const res = await fetch(url, { headers: { Authorization: 'token ' + token } });
+  const body = await res.text();
+  console.log('ERPLIST_JSON ' + (res.ok ? JSON.stringify((JSON.parse(body).data) || []) : JSON.stringify({ http: res.status, error: body.slice(0, 400) })));
 } else if (ACTION === 'grouplist') {
   const groups = d1("SELECT jid, name FROM chats WHERE kind = 'group' AND name IS NOT NULL ORDER BY name COLLATE NOCASE");
   for (let i = 0; i < groups.length; i += 100) console.log('GROUPLIST_JSON ' + JSON.stringify(groups.slice(i, i + 100).map(g => [g.jid, String(g.name).trim()])));
@@ -386,5 +399,5 @@ if (ACTION === 'list') {
   try { console.log('WA_UPLOAD ' + JSON.stringify({ ok: true, host: new URL(await waUpload(process.env, blank, 'application/pdf')).host })); }
   catch (e) { console.log('WA_UPLOAD ' + JSON.stringify({ ok: false, error: e.message.slice(0, 200) })); }
 } else {
-  throw new Error('ACTION must be list, update, sessions, groups, grouplist, rename, addmember, queueadd, removemember, checkmember, admins, groupadmins, invitelinks, status, send, greet or erpcheck');
+  throw new Error('ACTION must be list, update, sessions, groups, grouplist, erplist, rename, addmember, queueadd, removemember, checkmember, admins, groupadmins, invitelinks, status, send, greet or erpcheck');
 }

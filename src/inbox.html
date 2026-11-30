@@ -1071,7 +1071,7 @@
     // Sent once = done: no second send. Cancelled and draft documents are never sent to a supplier.
     var send = !sent && (!info || (info.status !== 'Cancelled' && info.status !== 'Draft'))
       ? '<button class="btn sm send" data-act="erp-send" data-no="' + esc(no) + '" data-k="' + esc(key) + '" title="Send this PDF to the supplier\'s WhatsApp group">📤 Send to group</button>' : '';
-    var sentTag = sent ? '<span class="erp-sent" title="Sent to ' + esc(sent.chatName) + ' on ' + esc(fullTime(sent.t)) + '">✓ Sent · ' + esc(fmtTime(sent.t)) + '</span>' : '';
+    var sentTag = sent ? '<span class="erp-sent" title="Sent to ' + esc(sent.chatName) + ' on ' + esc(fullTime(sent.t)) + '">✓ Sent · ' + esc(fullTime(sent.t)) + '</span>' : '';
     if (!info) return '<div class="erpc">' + btn + send + sentTag + (ERP_ERR ? '' : '<span class="meta">Checking ERP…</span>') + '</div>';
     var slug = info.doctype.toLowerCase().replace(/ /g, '-');
     return '<div class="erpc">' + btn + send +
@@ -1354,7 +1354,7 @@
           '<div class="meta">' + esc(r.type === 'Debit Note' ? (r.bill ? 'Their bill no. ' + r.bill : '') : r.ref ? 'Ref. ' + r.ref : '') + '</div></td>' +
         '<td>' + (r.mailed ? '✉️ ' + esc(payDate(r.mailed.slice(0, 10)) + r.mailed.slice(10)) : '<span class="meta">—</span>') + '</td>' +
         '<td class="pgc">' + (g ? '<span class="pgrp">' + esc(g.name) + '</span>' : '<span class="pgrp none">Choose when sending</span>') + '</td>' +
-        '<td>' + (sn ? '<span class="erp-sent" title="Sent to ' + esc(sn.chatName) + ' on ' + esc(fullTime(sn.t)) + '">✓ Sent · ' + esc(fmtTime(sn.t)) + '</span>'
+        '<td>' + (sn ? '<span class="erp-sent" title="Sent to ' + esc(sn.chatName) + ' on ' + esc(fullTime(sn.t)) + '">✓ Sent · ' + esc(fullTime(sn.t)) + '</span>'
           : '<button class="btn sm send" data-act="pay-send" data-no="' + esc(r.name) + '"' + (PBULK ? ' disabled' : '') +
             ' title="Send this PDF to the supplier\'s WhatsApp group">📤 Send</button>') + '</td></tr>';
     });

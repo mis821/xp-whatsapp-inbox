@@ -7,7 +7,8 @@ const ROOT = new URL('..', import.meta.url).pathname;
 const ME_LID = '123450000000001', ME_PN = '919999900000';
 const groups = [['G1@g.us', 'XPP | Jyoti Timbers | Orders & Bills'], ['G2@g.us', 'Internal Payment Request'], ['G3@g.us', 'XP Store Ops'],
   ['G4@g.us', 'XPP | Maruti Paper'], ['G6@g.us', 'XPP | Shivani Steel'], ['G7@g.us', 'Daily holding vehicles update'],
-  ['G8@g.us', 'XPP | Bhagwati Kripa paper (Reel)'], ['G9@g.us', 'Vendor payment'], ['120363360991267943@g.us', 'XPP | Shivani Steel ']];
+  ['G8@g.us', 'XPP | Bhagwati Kripa paper (Reel)'], ['G9@g.us', 'Vendor payment'], ['120363360991267943@g.us', 'XPP | Shivani Steel '], ['120363315899792261@g.us', 'XPP | Maruti Paper'],
+  ['120363316794743142@g.us', 'XPP | Bhagwati Kripa paper (Reel) ']];
 // A made-up ERPNext for the 🧾 Reconciliation and 💸 Payment Advices tabs: a few documents, and a one-page PDF.
 const ago = n => new Date(Date.now() - n * 86400000 + 19800000).toISOString().slice(0, 10);
 const dn = name => ({ name, supplier: (name.startsWith('PRET-25') ? 'Maruti Paper Mills Pvt Ltd' : 'Shivani Steels') + '-S000123',

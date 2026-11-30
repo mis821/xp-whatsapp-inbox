@@ -1327,12 +1327,14 @@ function groupSupplier(name) {
 // names: supplier names to try (ERP's, then the task's). One name must contain the other, word for
 // word, starting with the same word — so "Ashish Papers" never lands in a group called just "Paper".
 // → {jid, name, count} | null; count > 1 when several groups match equally well.
+const GROUP_TOKENS = new Map();        // group name → its supplier words (worked out once per name)
 export function matchSupplierGroup(names, groups) {
   const sources = (names || []).map(nameTokens).filter(t => t.length);
   let best = null, bestScore = 0, count = 0;
   for (const g of groups || []) {
     if (!/^\s*(XPP|XXP)\b/i.test(g.name || '')) continue;
-    const gp = nameTokens(groupSupplier(g.name));
+    let gp = GROUP_TOKENS.get(g.name);
+    if (!gp) { gp = nameTokens(groupSupplier(g.name)); if (GROUP_TOKENS.size < 5000) GROUP_TOKENS.set(g.name, gp); }
     if (!gp.length) continue;
     let score = 0;
     for (const src of sources) {
@@ -1495,16 +1497,25 @@ export async function getPaymentAdvices(env, days, fresh) {
       if (cache) { out.rows = cache.rows; out.at = cache.t; }
     }
   }
-  // The group each supplier's documents go to: the one chosen there before, else the purchase team's list.
+  // The group each supplier's documents go to: the one chosen there before, else the purchase team's list,
+  // else — only as a suggestion, checked in the send window — the group matched from the supplier name.
+  // out.listed says which suppliers have a JID in the purchase team's list, so the rest can be shown and worked on.
   let map = {};
   try { map = JSON.parse((await getSetting(env, 'reco_groups')) || '{}'); } catch (e) { map = {}; }
-  const names = {}, listed = {};
-  (await env.DB.prepare("SELECT jid, name FROM chats WHERE kind = 'group'").all()).results.forEach(g => { names[g.jid] = String(g.name || '').trim(); });
+  const names = {}, listed = {}, all = (await env.DB.prepare("SELECT jid, name FROM chats WHERE kind = 'group'").all()).results;
+  all.forEach(g => { names[g.jid] = String(g.name || '').trim(); });
   (await env.DB.prepare('SELECT code, jid FROM supplier_groups').all()).results.forEach(x => { listed[x.code] = x.jid; });
+  out.listed = {};
   out.rows.forEach(r => {
     if (r.supplier in out.groups) return;
     const mine = map[r.supplier.toLowerCase()], jid = names[mine] ? mine : names[listed[r.code]] ? listed[r.code] : '';
-    out.groups[r.supplier] = jid ? { jid, name: names[jid], how: jid === mine ? 'remembered' : 'list' } : null;
+    let g = jid ? { jid, name: names[jid], how: jid === mine ? 'remembered' : 'list' } : null;
+    if (!g) {
+      const m = matchSupplierGroup([r.supplierName, r.supplier], all);
+      if (m) g = { jid: m.jid, name: m.name, how: 'matched', count: m.count };
+    }
+    out.groups[r.supplier] = g;
+    out.listed[r.supplier] = !!names[listed[r.code]];
   });
   (await env.DB.prepare('SELECT doc, t, chat_name FROM doc_sent WHERE t > 0').all()).results
     .forEach(x => { out.sends[x.doc] = { t: x.t, chatName: x.chat_name }; });

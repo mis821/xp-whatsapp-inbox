@@ -803,7 +803,8 @@ await rpc('setWaLockMinutes', 15);
     { name: 'PE-HR-261347', payment_type: 'Pay', party_type: 'Employee', party: 'EMP-00340', party_name: 'Bharat_Petty Cash', posting_date: ago(0), paid_amount: 19188, reference_no: 'Cash', docstatus: 1 },
     { name: 'PE-HR-261100', payment_type: 'Pay', party_type: 'Supplier', party: 'Tech Ovn Private Limited-S002654', party_name: 'Tech Ovn Private Limited-S002654', posting_date: ago(45), paid_amount: 500, docstatus: 1 },
     { name: 'PE-HR-261200', payment_type: 'Pay', party_type: 'Supplier', party: MAA, party_name: MAA, posting_date: ago(1), paid_amount: 900, docstatus: 2 },
-    { name: 'PE-HR-261210', payment_type: 'Receive', party_type: 'Supplier', party: MAA, party_name: MAA, posting_date: ago(1), paid_amount: 50, docstatus: 1 }];
+    { name: 'PE-HR-261210', payment_type: 'Receive', party_type: 'Supplier', party: MAA, party_name: MAA, posting_date: ago(1), paid_amount: 50, docstatus: 1 },
+    { name: 'PE-HR-261250', payment_type: 'Pay', party_type: 'Supplier', party: 'Shivani Steels-S009999', party_name: 'Shivani Steels-S009999', posting_date: ago(3), paid_amount: 700, docstatus: 1 }];
   ERP['Purchase Invoice'].push({ name: 'PRET-HR-26270073', supplier: 'SHREE SALASAR BIO FUEL UDHYOG-S001634', supplier_name: 'SHREE SALASAR BIO FUEL UDHYOG-S001634',
     posting_date: ago(1), grand_total: -67987.5, docstatus: 1, is_return: 1, bill_no: '26', return_against: 'PINV-HR-26272040' });
   ERP.Communication = [
@@ -814,22 +815,24 @@ await rpc('setWaLockMinutes', 15);
   erpCalls.length = 0;
   let pa = await rpc('getPaymentAdvices', 30);
   assert.equal(pa.days, 30);
-  assert.deepEqual(pa.rows.map(x => x.name), ['PRET-HR-26270073', 'PE-HR-261309'], 'supplier payments and debit notes of the period, newest first');
+  assert.deepEqual(pa.rows.map(x => x.name), ['PRET-HR-26270073', 'PE-HR-261309', 'PE-HR-261250'], 'supplier payments and debit notes of the period, newest first');
   assert.deepEqual([pa.rows[1].type, pa.rows[1].supplier, pa.rows[1].supplierName, pa.rows[1].code, pa.rows[1].amount, pa.rows[1].ref, pa.rows[1].mailed],
     ['Payment Advice', MAA, 'MAA GAYATRI POWER & PNEUMATIC TOOLS', 'S001295', 1960, 'YESMS63280138531', ago(2) + ' 13:05'], 'the first mail is shown');
   assert.deepEqual([pa.rows[0].type, pa.rows[0].amount, pa.rows[0].bill, pa.rows[0].mailed], ['Debit Note', 67987.5, '26', ''], 'a received mail is not a mailed document');
   assert.deepEqual(pa.groups[MAA], { jid: '120363391938907399@g.us', name: 'XPP l Maa Gayatri Power & Pneumatic', how: 'list' }, 'the group from the supplier list');
   assert.equal(pa.groups['SHREE SALASAR BIO FUEL UDHYOG-S001634'] && pa.groups['SHREE SALASAR BIO FUEL UDHYOG-S001634'].jid ? 'listed' : 'none', 'none', 'a listed group that is not in the chats is not offered');
+  assert.deepEqual([pa.listed[MAA], pa.listed['SHREE SALASAR BIO FUEL UDHYOG-S001634'], pa.listed['Shivani Steels-S009999']], [true, false, false], 'which suppliers have a JID in the list');
+  assert.deepEqual(pa.groups['Shivani Steels-S009999'], { jid: 'GSS@g.us', name: 'XPP | Shivani Steel', how: 'matched', count: 1 }, 'not in the list: a group suggested from the name');
   assert.equal(erpCalls.length, 3, 'payments, debit notes and the mail log: ' + erpCalls.join(' | '));
   erpCalls.length = 0;
   await rpc('getPaymentAdvices', 30);
   assert.equal(erpCalls.length, 0, 'the list is kept for a few minutes');
   assert.equal((await rpc('getPaymentAdvices', 12345)).days, 30, 'an unknown period falls back to 30 days');
-  assert.deepEqual((await rpc('getPaymentAdvices', 90, true)).rows.map(x => x.name), ['PRET-HR-26270073', 'PE-HR-261309', 'PE-HR-261100'], '90 days reaches further back');
+  assert.deepEqual((await rpc('getPaymentAdvices', 90, true)).rows.map(x => x.name), ['PRET-HR-26270073', 'PE-HR-261309', 'PE-HR-261250', 'PE-HR-261100'], '90 days reaches further back');
   erpDown = 500;
   pa = await rpc('getPaymentAdvices', 30, true);
   assert.match(pa.error, /ERP did not answer/);
-  assert.equal(pa.rows.length, 2, 'when ERP is down the last list is shown');
+  assert.equal(pa.rows.length, 3, 'when ERP is down the last list is shown');
   erpDown = 0;
   info = await rpc('getDocSendInfo', 'PE-HR-261309', MAA);
   assert.deepEqual([info.doc.doctype, info.group.jid, info.group.how, info.file],

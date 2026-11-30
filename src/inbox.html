@@ -284,7 +284,9 @@
   .ptype { font-size: 10px; font-weight: 800; border-radius: 4px; padding: 2px 6px; text-transform: uppercase; letter-spacing: .3px; white-space: nowrap; }
   .ptype.pa { background: #dcfce7; color: #166534; } .ptype.dn { background: #fee2e2; color: #991b1b; }
   @media (prefers-color-scheme: dark) { .ptype.pa { background: #14321f; color: #86efac; } .ptype.dn { background: #3b1414; color: #fca5a5; } }
-  .pgrp { font-size: 12px; } .pgrp.none { color: var(--sub); font-style: italic; }
+  .pgrp { font-size: 12px; } .pgrp.none { color: var(--sub); font-style: italic; } .pgrp.sug { color: var(--sub); }
+  .nojid { font-size: 10px; font-weight: 800; color: #92400e; background: #fef3c7; border-radius: 4px; padding: 1px 6px; white-space: nowrap; }
+  @media (prefers-color-scheme: dark) { .nojid { background: #3a2c0c; color: #fcd34d; } }
   table.rt.pay td.psup { white-space: normal; min-width: 160px; max-width: 260px; }
   table.rt.pay td.pgc { white-space: normal; max-width: 180px; }
   .selbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; background: var(--soft); border: 1px solid var(--teal); border-radius: 10px;
@@ -372,6 +374,8 @@
       as "Payment Advise-Xpertpack" and "Debit Note-Rate Difference/Rejection/ Short Received.". <b>⬇ PDF</b> downloads the document;
       <b>📤 Send to group</b> sends its PDF to the supplier's XPP group on WhatsApp after you check the group and the message.
       To send several at once, tick their boxes and press <b>📤 Send selected</b> — they go one after another, 15 seconds apart.
+      <b>⚠️ No JID</b> marks suppliers that are not in your supplier JID list yet: send theirs one at a time (the window suggests a group
+      from the name for you to check), and use <b>⬇ No-JID list</b> to download them, fill in their groups and send the list to Claude.
       Each document is sent <b>once only</b> — after that its row shows <b>✓ Sent</b>.</p>
     <div class="toolbar">
       <input type="search" id="pq" placeholder="Search supplier, document number, reference or bill number…">
@@ -383,6 +387,7 @@
       </select>
       <button class="btn" id="payRefresh" title="Ask ERP again now">↻ Refresh</button>
       <button class="btn" id="payCsv" title="Download the rows shown below">⬇ Excel</button>
+      <button class="btn" id="payNoJid" title="Suppliers of this period that are not in your supplier JID list, with a suggested group">⬇ No-JID list</button>
     </div>
     <div class="chips" id="pchips"></div>
     <div id="perp"></div>
@@ -1232,7 +1237,8 @@
   function paySent(r) { return PAY && PAY.sends ? PAY.sends[docKeyC(r.name)] : null; }
   // Only rows whose group is already known (the supplier list, or chosen there before) can go together —
   // a group matched from the name alone is always checked in the single send window first.
-  function payCanPick(r) { return !paySent(r) && !!(PAY.groups && PAY.groups[r.supplier]); }
+  function payCanPick(r) { var g = PAY.groups && PAY.groups[r.supplier]; return !paySent(r) && !!g && g.how !== 'matched'; }
+  function payListed(r) { return !!(PAY.listed && PAY.listed[r.supplier]); }
   function renderPaySel() {
     if (PBULK) {
       $('psel').innerHTML = '<div class="selbar">📤 <b>Sending ' + PBULK.i + ' of ' + PBULK.list.length + '</b> — ' + esc(PBULK.now || '') +
@@ -1297,6 +1303,7 @@
       if (PF === 'dn' && r.type !== 'Debit Note') return false;
       if (PF === 'unsent' && paySent(r)) return false;
       if (PF === 'sent' && !paySent(r)) return false;
+      if (PF === 'nojid' && payListed(r)) return false;
       return !q || [r.supplier, r.name, r.ref, r.bill, r.against].join(' ').toLowerCase().indexOf(q) !== -1;
     });
   }
@@ -1316,7 +1323,7 @@
     var n = function (f) { return PAY.rows.filter(f).length; };
     $('pchips').innerHTML = [['all', 'All', PAY.rows.length], ['pa', 'Payment advices', n(function (r) { return r.type === 'Payment Advice'; })],
       ['dn', 'Debit notes', n(function (r) { return r.type === 'Debit Note'; })], ['unsent', 'Not sent to group', unsent.length],
-      ['sent', '✓ Sent to group', PAY.rows.length - unsent.length]].map(function (ch) {
+      ['sent', '✓ Sent to group', PAY.rows.length - unsent.length], ['nojid', '⚠️ No JID', n(function (r) { return !payListed(r); })]].map(function (ch) {
       return '<button class="chip' + (PF === ch[0] ? ' active' : '') + '" data-act="pf" data-f="' + ch[0] + '">' + esc(ch[1]) + '<span class="c">' + ch[2] + '</span></button>';
     }).join('');
     $('perp').innerHTML = !PAY.erp.connected
@@ -1330,8 +1337,12 @@
     renderPaySel();
     var list = payVisible(), amt = 0, sup = {};
     list.forEach(function (r) { amt += r.amount; sup[r.supplier] = 1; });
+    var nojid = {};
+    PAY.rows.forEach(function (r) { if (!payListed(r)) nojid[r.supplier] = 1; });
     $('pcount').textContent = list.length + (list.length === 1 ? ' document' : ' documents') + ' · ' + Object.keys(sup).length +
-      (Object.keys(sup).length === 1 ? ' supplier' : ' suppliers') + ' · ₹' + inr(Math.round(amt)) + (PAY.at ? ' · from ERP at ' + fmtTime(PAY.at) : '');
+      (Object.keys(sup).length === 1 ? ' supplier' : ' suppliers') + ' · ₹' + inr(Math.round(amt)) +
+      ' · ⚠️ ' + Object.keys(nojid).length + (Object.keys(nojid).length === 1 ? ' supplier' : ' suppliers') + ' without a JID' +
+      (PAY.at ? ' · from ERP at ' + fmtTime(PAY.at) : '');
     if (!list.length) {
       $('plist').innerHTML = '<div class="empty">' + (PQ ? 'Nothing matches your search.' : PF === 'unsent' ? 'Everything here has been sent to its group 🎉'
         : 'No payment advices or debit notes in this period.') + '</div>';
@@ -1343,7 +1354,11 @@
       '<th>Document</th><th>Mailed by ERP</th><th>WhatsApp group</th><th>Send</th></tr></thead><tbody>';
     list.forEach(function (r, i) {
       var g = PAY.groups[r.supplier], sn = paySent(r), slug = r.doctype.toLowerCase().replace(/ /g, '-');
-      var why = sn ? 'Already sent' : !g ? 'Send this one with 📤 Send to group first to choose its group — after that it can go together with others' : '';
+      var why = sn ? 'Already sent' : !g || g.how === 'matched' ? 'No JID in your supplier list — send this one with 📤 Send to check its group; after that it can go together with others' : '';
+      var gcell = payListed(r) ? '<span class="pgrp">' + esc(g.name) + '</span>'
+        : '<span class="nojid" title="This supplier is not in your supplier JID list">⚠️ No JID</span>' +
+          (g ? '<div class="pgrp' + (g.how === 'matched' ? ' sug' : '') + '">' + (g.how === 'matched' ? 'Suggested: ' : 'Chosen before: ') + esc(g.name) + '</div>'
+             : '<div class="pgrp none">No group found</div>');
       h += '<tr><td><input type="checkbox" class="psel" data-no="' + esc(r.name) + '"' + (PSEL[r.name] ? ' checked' : '') +
           (why || PBULK ? ' disabled title="' + esc(why || 'Sending…') + '"' : ' title="Select to send together with others"') + '></td><td>' + (i + 1) + '</td>' +
         '<td><span class="ptype ' + (r.type === 'Debit Note' ? 'dn' : 'pa') + '">' + esc(r.type) + '</span></td>' +
@@ -1353,7 +1368,7 @@
           '<button class="btn sm pri" data-act="erp-pdf" data-no="' + esc(r.name) + '"' + (DL[r.name] ? ' disabled>Downloading…' : '>⬇ PDF') + '</button></div>' +
           '<div class="meta">' + esc(r.type === 'Debit Note' ? (r.bill ? 'Their bill no. ' + r.bill : '') : r.ref ? 'Ref. ' + r.ref : '') + '</div></td>' +
         '<td>' + (r.mailed ? '✉️ ' + esc(payDate(r.mailed.slice(0, 10)) + r.mailed.slice(10)) : '<span class="meta">—</span>') + '</td>' +
-        '<td class="pgc">' + (g ? '<span class="pgrp">' + esc(g.name) + '</span>' : '<span class="pgrp none">Choose when sending</span>') + '</td>' +
+        '<td class="pgc">' + gcell + '</td>' +
         '<td>' + (sn ? '<span class="erp-sent" title="Sent to ' + esc(sn.chatName) + ' on ' + esc(fullTime(sn.t)) + '">✓ Sent · ' + esc(fullTime(sn.t)) + '</span>'
           : '<button class="btn sm send" data-act="pay-send" data-no="' + esc(r.name) + '"' + (PBULK ? ' disabled' : '') +
             ' title="Send this PDF to the supplier\'s WhatsApp group">📤 Send</button>') + '</td></tr>';
@@ -1373,11 +1388,12 @@
         return;
       }
       var g = x.group;
-      var hint = !g ? 'No WhatsApp group is listed for <b>' + esc(r.supplier) + '</b> and none matched its name — please find and choose it.'
+      var hint = (payListed(r) ? '' : '⚠️ <b>' + esc(r.supplier) + '</b> is not in your supplier JID list yet. ') +
+        (!g ? 'No group matched its name — please find and choose it.'
         : g.how === 'remembered' ? 'This is the group you used for this supplier before.'
         : g.how === 'list' ? 'From the supplier group list (ERP code ' + esc(r.code) + ').'
         : g.count > 1 ? '<b>' + g.count + ' groups</b> match the supplier name equally well — please check this is the right one.'
-        : 'Picked from the supplier name in ERP — please check it is the right group.';
+        : 'Picked from the supplier name in ERP — please check it is the right group.');
       openModal('📤 Send ' + no + ' to the supplier',
         '<div class="quote">📄 <b>' + esc(x.file) + '</b><br>' + esc(r.type) + ' ' + esc(no) + ' · ' + esc(r.supplier) + ' · ₹' + rupees(r.amount) + '</div>' +
         '<label>Find group</label><input type="text" id="n-find" placeholder="Type a name…">' +
@@ -1405,16 +1421,39 @@
   }
   function payCsv() {
     var rows = [['S.No.', 'Type', 'Supplier Name', 'ERP supplier code', 'Date', 'Amount (Rs)', 'Document', 'Reference / bill no.', 'Mailed by ERP',
-                 'WhatsApp group', 'Sent to group', 'Sent at']];
+                 'WhatsApp group', 'JID in supplier list', 'Sent to group', 'Sent at']];
     payVisible().forEach(function (r, i) {
       var g = PAY.groups[r.supplier], sn = paySent(r);
       rows.push([i + 1, r.type, r.supplier, r.code, payDate(r.date), r.amount, r.name, r.type === 'Debit Note' ? r.bill : r.ref, r.mailed,
-                 g ? g.name : '', sn ? sn.chatName : '', sn ? fullTime(sn.t) : '']);
+                 g && g.how !== 'matched' ? g.name : '', payListed(r) ? 'Yes' : 'No', sn ? sn.chatName : '', sn ? fullTime(sn.t) : '']);
     });
     if (rows.length < 2) { toast('Nothing to download'); return; }
     var blob = new Blob(['\ufeff' + rows.map(function (r) { return r.map(csvCell).join(','); }).join('\r\n')], { type: 'text/csv;charset=utf-8' });
     var u = URL.createObjectURL(blob), a = document.createElement('a');
     a.href = u; a.download = 'xp-payment-advices-' + todayKey() + '.csv'; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(u); }, 30000);
+  }
+
+  function payNoJidCsv() {
+    if (!PAY) return;
+    var by = {};
+    PAY.rows.forEach(function (r) {
+      if (payListed(r)) return;
+      var x = by[r.supplier] || (by[r.supplier] = { r: r, docs: 0, amt: 0 });
+      x.docs++; x.amt += r.amount;
+    });
+    var rows = [['Sr No.', 'Category', 'Supplier Name', 'ERP Supplier Code', 'Supplier Group Name', 'Supplier Group JID', 'How the group was found',
+                 'Documents (last ' + PAY.days + ' days)', 'Amount (Rs)']];
+    Object.keys(by).sort(function (a, b) { return a.localeCompare(b); }).forEach(function (k, i) {
+      var x = by[k], g = PAY.groups[k];
+      rows.push([i + 1, 'Supplier', k, x.r.code, g ? g.name : '', g ? g.jid : '',
+        !g ? 'Not found — please fill in' : g.how === 'matched' ? 'Matched from the name — please check' : 'Chosen before on the dashboard',
+        x.docs, Math.round(x.amt * 100) / 100]);
+    });
+    if (rows.length < 2) { toast('Every supplier here has a JID in your list 🎉'); return; }
+    var blob = new Blob(['\ufeff' + rows.map(function (r) { return r.map(csvCell).join(','); }).join('\r\n')], { type: 'text/csv;charset=utf-8' });
+    var u = URL.createObjectURL(blob), a = document.createElement('a');
+    a.href = u; a.download = 'xp-suppliers-without-jid-' + todayKey() + '.csv'; document.body.appendChild(a); a.click(); a.remove();
     setTimeout(function () { URL.revokeObjectURL(u); }, 30000);
   }
 
@@ -2367,6 +2406,7 @@
   $('pdays').addEventListener('change', function () { PDAYS = Number(this.value) || 30; PAY = null; $('plist').innerHTML = '<div class="empty">Loading…</div>'; loadPay(false); });
   $('payRefresh').addEventListener('click', function () { loadPay(true); });
   $('payCsv').addEventListener('click', payCsv);
+  $('payNoJid').addEventListener('click', payNoJidCsv);
   window.addEventListener('beforeunload', function (e) { if (PBULK) { e.preventDefault(); e.returnValue = ''; } });
   $('oq').addEventListener('input', function () { OQ = this.value.trim(); if (D) renderOwners(); });
   $('q').addEventListener('input', function () {

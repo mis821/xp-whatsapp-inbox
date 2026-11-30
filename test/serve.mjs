@@ -22,7 +22,7 @@ const ERP = {
       posting_date: ago(0), grand_total: -67987.5, is_return: 1, docstatus: 1, bill_no: '26', return_against: 'PINV-HR-26272040' }]),
   'Purchase Receipt': [], 'Journal Entry': [{ name: 'PRET-GJ-26270003', posting_date: '2026-09-23', total_debit: 99768, title: 'Shanker', docstatus: 1 }],
   'Payment Entry': [pe('PE-HR-261309', 'Maruti Paper Limited-S001374', 1, 1960, 'YESMS63280138531'), pe('PE-HR-261310', 'SHIVANI STEELS-S001477', 2, 245000, 'YESMS63280138999'),
-    pe('PE-HR-261298', 'Tech Ovn Private Limited-S002654', 4, 18500.5, 'YESMS63280137000'), pe('PE-HR-261347', 'Bharat_Petty Cash', 0, 19188, 'Cash', 'Employee')],
+    pe('PE-HR-261298', 'Tech Ovn Private Limited-S002654', 4, 18500.5, 'YESMS63280137000'), pe('PE-HR-261280', 'Jyoti Timbers-S009998', 5, 42000, 'YESMS63280136000'), pe('PE-HR-261347', 'Bharat_Petty Cash', 0, 19188, 'Cash', 'Employee')],
   Communication: [{ sent_or_received: 'Sent', reference_doctype: 'Payment Entry', reference_name: 'PE-HR-261309', communication_date: ago(1) + ' 13:05:36.2' },
     { sent_or_received: 'Sent', reference_doctype: 'Payment Entry', reference_name: 'PE-HR-261298', communication_date: ago(3) + ' 11:40:01.0' },
     { sent_or_received: 'Sent', reference_doctype: 'Purchase Invoice', reference_name: 'PRET-HR-26270073', communication_date: ago(0) + ' 18:13:47.7' }] };

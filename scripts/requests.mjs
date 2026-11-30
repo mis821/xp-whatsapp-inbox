@@ -5,6 +5,9 @@
 //   ACTION=groups                          → every WhatsApp group name, as JSON (read only)
 //   ACTION=erplist NAME=doctype TEXT='{"fields":[…],"filters":[…],"order":"…","limit":N}'
 //                                          → rows of one ERP doctype, as JSON (read only; for looking things up)
+//   ACTION=suppliergroups NAME=replace|merge TEXT='[{"code":"S001295","supplier":"…","jid":"…@g.us","group":"…"},…]'
+//                                          → load the purchase team's supplier → WhatsApp group list (📤 Send to group offers its
+//                                            group first). replace: the list becomes exactly these rows; merge: these rows are added or updated.
 //   ACTION=grouplist                       → every WhatsApp group with its JID, and ERP's supplier list (name and code),
 //                                            for a supplier ↔ group sheet (read only; nothing is sent to anyone)
 //   ACTION=rename GROUP=… NAME=…           → rename one WhatsApp group (exact current name) through WaSender
@@ -86,6 +89,25 @@ if (ACTION === 'list') {
   const res = await fetch(url, { headers: { Authorization: 'token ' + token } });
   const body = await res.text();
   console.log('ERPLIST_JSON ' + (res.ok ? JSON.stringify((JSON.parse(body).data) || []) : JSON.stringify({ http: res.status, error: body.slice(0, 400) })));
+} else if (ACTION === 'suppliergroups') {
+  const mode = (process.env.NAME || 'merge').trim();
+  if (mode !== 'replace' && mode !== 'merge') throw new Error('NAME must be replace or merge');
+  const rows = JSON.parse(process.env.TEXT || '[]').map(r => ({ code: String(r.code || '').trim().toUpperCase(), supplier: String(r.supplier || '').trim(),
+    jid: String(r.jid || '').trim(), group: String(r.group || '').trim() }));
+  const bad = rows.filter(r => !/^S{1,2}\d{6}$/.test(r.code) || !/^[0-9-]{10,40}@g\.us$/.test(r.jid));
+  if (!rows.length || bad.length) throw new Error('Every row needs an ERP supplier code (S001295) and a group JID (…@g.us); wrong: ' + JSON.stringify(bad.slice(0, 5)));
+  if (new Set(rows.map(r => r.code)).size !== rows.length) throw new Error('A supplier code appears twice');
+  const before = d1('SELECT code, jid FROM supplier_groups'), was = Object.fromEntries(before.map(x => [x.code, x.jid]));
+  const known = new Set(d1("SELECT jid FROM chats WHERE kind = 'group'").map(x => x.jid));
+  const values = rows.map(r => '(' + [r.code, r.supplier, r.jid, r.group].map(sql).join(', ') + ')').join(', ');
+  d1((mode === 'replace' ? 'DELETE FROM supplier_groups; ' : '') +
+    'INSERT INTO supplier_groups (code, supplier, jid, group_name) VALUES ' + values +
+    ' ON CONFLICT(code) DO UPDATE SET supplier = excluded.supplier, jid = excluded.jid, group_name = excluded.group_name');
+  const after = d1('SELECT COUNT(*) AS n FROM supplier_groups')[0].n, codes = new Set(rows.map(r => r.code));
+  console.log('SUPPLIERGROUPS_JSON ' + JSON.stringify({ mode, before: before.length, after,
+    added: rows.filter(r => !was[r.code]).map(r => r.code), changed: rows.filter(r => was[r.code] && was[r.code] !== r.jid).map(r => r.code),
+    removed: mode === 'replace' ? before.filter(x => !codes.has(x.code)).map(x => x.code) : [],
+    notInChats: rows.filter(r => !known.has(r.jid)).map(r => r.code + ' ' + r.group) }));
 } else if (ACTION === 'grouplist') {
   const groups = d1("SELECT jid, name FROM chats WHERE kind = 'group' AND name IS NOT NULL ORDER BY name COLLATE NOCASE");
   for (let i = 0; i < groups.length; i += 100) console.log('GROUPLIST_JSON ' + JSON.stringify(groups.slice(i, i + 100).map(g => [g.jid, String(g.name).trim()])));
@@ -399,5 +421,5 @@ if (ACTION === 'list') {
   try { console.log('WA_UPLOAD ' + JSON.stringify({ ok: true, host: new URL(await waUpload(process.env, blank, 'application/pdf')).host })); }
   catch (e) { console.log('WA_UPLOAD ' + JSON.stringify({ ok: false, error: e.message.slice(0, 200) })); }
 } else {
-  throw new Error('ACTION must be list, update, sessions, groups, grouplist, erplist, rename, addmember, queueadd, removemember, checkmember, admins, groupadmins, invitelinks, status, send, greet or erpcheck');
+  throw new Error('ACTION must be list, update, sessions, groups, grouplist, erplist, suppliergroups, rename, addmember, queueadd, removemember, checkmember, admins, groupadmins, invitelinks, status, send, greet or erpcheck');
 }

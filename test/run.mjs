@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { makeD1 } from './d1.mjs';
 import { makeWorker, dayKey, parseKaam, shortParty, briefText, flagReasons, ownerOf, taskKey, paymentChats, parseRecoTask, docKey, matchSupplierGroup, supplierCode,
-  parseMgmtTask, checkMgmtTask, checkNewMgmtTasks, inr, ddmmyyyy } from '../src/app.js';
+  parseMgmtTask, checkMgmtTask, checkNewMgmtTasks, mgmtNotices, inr, ddmmyyyy } from '../src/app.js';
 
 const ROOT = new URL('..', import.meta.url).pathname;
 const ME_PN = '919999900000', ME_LID = '123450000000001';
@@ -874,6 +874,19 @@ await rpc('setWaLockMinutes', 15);
   assert.deepEqual([pt[4].suppliers, pt[4].words], [['Gandhi Automation', 'Gomesh'], ['dock', 'lift']], 'a line without a number: supplier names and what is wanted');
   assert.deepEqual(parseMgmtTask('PO-HR0900 aur PO 17124 ka status? MREQ 61698').map(i => [i.mrs, i.pos]), [[['MREQ-61698'], ['PO-HR0900', 'PO-17124']]]);
   assert.deepEqual(parseMgmtTask('PO raise karo, delivery date batao'), [], 'no number and no list: nothing to look up');
+  assert.deepEqual(parseMgmtTask('Neeraj, I need a truck rate: Bawal → Chennai.\n1. Rate per full truck\n2. Transit days'), [], 'a list with nothing about buying is not for ERP');
+  const bold = parseMgmtTask('1. *MREQ-64605 – Super refractory castable × 50 – बहुत ज़रूरी।* आज PO बताएं\n2. *Dock lift – Gandhi Automation:* PO raise करवाएं\n3. *Die cost norm* — kab tak?');
+  assert.deepEqual(bold.map(i => [i.mrs, i.suppliers, i.buy]), [[['MREQ-64605'], [], true], [[], ['Gandhi Automation'], true], [[], [], false]],
+    "WhatsApp's *bold* marks are ignored; a line that is not about buying is not searched");
+  assert.equal(bold[1].text, 'Dock lift – Gandhi Automation: PO raise करवाएं');
+  const notes = mgmtNotices([{ id: 'a', t: 5, text: '✅ #33 Elite Fumigation Pallet Reconciliation: closed by Anant.' },
+    { id: 'b', t: 4, text: "📨 #33 Elite Fumigation: Neeraj says it's done — waiting for Anant's approval." },
+    { id: 'c', t: 3, text: '📌 *Task #33* for Neeraj — from Anant Elite Fumigation Pallet Reconciliation' },
+    { id: 'd', t: 3, text: '📌 *Task #435* for Neeraj — from Krishan Supplier debit note for Aar Tee' },
+    { id: 'e', t: 6, text: '📅 #435 Supplier debit note…: Neeraj will finish by 2 Dec.' },
+    { id: 'f', t: 7, text: '*Scrap rates still not filed — week of 30 Nov - 06 Dec 2026*' }]);
+  assert.deepEqual(notes, { a: 'Notice from the task system', b: 'Notice from the task system', e: 'Notice from the task system',
+    c: 'Task #33 was closed in the task system' }, 'notices need no answer; a closed task is done; an open task and a reminder stay open');
 
   const ago2 = n => dayKey(Date.now() - n * 86400000);
   const MR = (name, extra, items) => items.map(it => Object.assign({ name, status: 'Pending', per_ordered: 0, per_received: 0, transaction_date: '2026-11-21',
@@ -919,11 +932,15 @@ await rpc('setWaLockMinutes', 15);
   await post(m('918383076593@s.whatsapp.net', { msg: { messageTimestamp: sec - 300, messageBody: 'MREQ 61698 ka status batao', message: { conversation: 'MREQ 61698 ka status batao' } } }));
   const dmId = 'M' + n;
   await post(m('GMGMT@g.us', { key: { participant: '4242@lid' }, msg: { messageTimestamp: sec - 200, messageBody: 'Good morning', message: { conversation: 'Good morning' } } }));
+  await post(m('GMGMT@g.us', { key: { participant: '4242@lid' }, msg: { messageTimestamp: sec - 190, messageBody: '📌 *Task #88* for Neeraj — from Anant Replace the rip saw blades', message: { conversation: '📌 *Task #88* for Neeraj — from Anant Replace the rip saw blades' } } }));
+  await post(m('GMGMT@g.us', { key: { participant: '4242@lid' }, msg: { messageTimestamp: sec - 180, messageBody: '✅ #88 Replace the rip saw cutter blades: closed by Anant.', message: { conversation: '✅ #88 Replace the rip saw cutter blades: closed by Anant.' } } }));
   mg = await rpc('getMgmtTasks');
   assert.deepEqual(mg.groups, ['Neeraj Sharma X Mgmt']);
   const hit = mg.sources.find(x => x.key === 'hitesh'), tsk = mg.sources.find(x => x.key === 'tasks');
   assert.deepEqual([hit.phone, hit.tasks.map(t => t.id)], ['8447731710', [hId]], "only 8447731710's message on Hitesh Sir's tab — not other members'");
-  assert.equal(tsk.tasks.length, 3, 'task number: by its LID in the group, and in its direct chat');
+  assert.equal(tsk.tasks.length, 5, 'task number: by its LID in the group, and in its direct chat');
+  assert.deepEqual(tsk.tasks.filter(t => t.done).map(t => t.auto), ['Notice from the task system', 'Task #88 was closed in the task system'],
+    'its notices, and the task they closed, are listed as done');
   assert.deepEqual([hit.tasks[0].chatName, hit.tasks[0].checked, hit.tasks[0].result], ['Neeraj Sharma X Mgmt', 0, null]);
 
   erpCalls.length = 0;
@@ -970,7 +987,7 @@ await rpc('setWaLockMinutes', 15);
   env.DB.raw.prepare('DELETE FROM mgmt_tasks').run();
   assert.equal(await checkNewMgmtTasks(env), 2, 'two new tasks per cron run');
   assert.equal(await checkNewMgmtTasks(env), 2);
-  assert.equal(await checkNewMgmtTasks(env), 0, 'all checked');
+  assert.equal(await checkNewMgmtTasks(env), 0, 'all checked — notices and closed tasks are not asked about');
   erpDown = 500;
   await assert.rejects(rpc('checkMgmtTask', hId), /ERP did not answer/);
   erpDown = 0;

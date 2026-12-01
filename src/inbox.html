@@ -2359,9 +2359,12 @@
     return s.hello + '\n' + r.items.map(function (i) { return i.n + '. ' + i.reply; }).join('\n');
   }
   function mgmtNote(i) {
+    if (i.note) return i.note;
     if (i.refs.length === 1) return i.refs[0].note;
     return V_LABEL[i.v] || i.v;
   }
+  // WhatsApp's *bold* and ~strike~, as WhatsApp shows them.
+  function waFormat(text) { return esc(text).replace(/\*([^*\n]+)\*/g, '<b>$1</b>').replace(/~([^~\n]+)~/g, '<s>$1</s>'); }
   // Tall enough to read the whole draft: one row per line, more for long lines.
   function mgmtRows(text) {
     return Math.min(24, String(text || '').split('\n').reduce(function (n, l) { return n + Math.max(1, Math.ceil(l.length / 130)); }, 1));
@@ -2416,15 +2419,17 @@
     var r = t.result, w = mgmtWorst(t), checking = !!MCHECK[t.id], id = esc(t.id);
     var h = '<div class="pcard mtask' + (w ? ' v-' + w : '') + (t.done ? ' is-done' : '') + '" id="mt-' + domId(t.id) + '">' +
       '<div class="card-top"><span class="supplier">' + esc(t.chatName) + ' · ' + esc(s.phone) + '</span><span class="po-date">' + esc(fullTime(t.t)) + '</span></div>' +
-      '<div class="msgtext">' + esc(t.text) + '</div>';
+      '<div class="msgtext">' + waFormat(t.text) + '</div>';
+    if (t.auto) h += '<div class="count">✓ ' + esc(t.auto) + ' — nothing to answer.</div>';
     if (MERR[t.id]) h += '<div class="banner red">⚠️ ' + esc(MERR[t.id]) + ' <a href="#" data-act="m-check" data-id="' + id + '">Try again</a></div>';
-    if (!r) h += '<div class="count">' + (checking ? '↻ Checking ERP…' : !MGMT.erp.connected ? 'ERP is not connected.' : t.done ? 'Not checked in ERP.' : 'Waiting for the ERP check…') + '</div>';
-    else if (!r.items.length) h += '<div class="count">This message names no MREQ or PO number and has no numbered list, so there is nothing to look up in ERP.</div>';
+    if (!r && t.auto) { /* a notice: nothing to check */ }
+    else if (!r) h += '<div class="count">' + (checking ? '↻ Checking ERP…' : !MGMT.erp.connected ? 'ERP is not connected.' : t.done ? 'Not checked in ERP.' : 'Waiting for the ERP check…') + '</div>';
+    else if (!r.items.length) h += '<div class="count">Nothing in this message to look up in ERP — it names no MREQ or PO number and no purchase.</div>';
     else {
       h += '<div class="rwrap"><table class="rt mt"><thead><tr><th>#</th><th>Asked</th><th>ERP status</th><th>What ERP shows</th></tr></thead><tbody>' +
         r.items.map(function (i) {
           return '<tr><td class="mn">' + esc(i.n) + '</td><td class="mask">' + esc(i.text) + '</td><td class="mv"><span class="vpill v-' + esc(i.v) + '">' +
-            esc(mgmtNote(i)) + '</span></td><td class="mdet">' + mgmtDetail(i, r) + '</td></tr>';
+            esc(mgmtNote(i)) + '</span></td><td class="mdet">' + (i.note === 'Not a purchase line' ? 'Not about a purchase — nothing to look up in ERP. Answer this point yourself.' : mgmtDetail(i, r)) + '</td></tr>';
         }).join('') + '</tbody></table></div>' +
         '<div class="mreply"><label for="md-' + domId(t.id) + '">Draft reply</label><textarea class="mdraft" id="md-' + domId(t.id) + '" data-id="' + id + '" rows="' +
         mgmtRows(mgmtDraft(s, t)) + '">' + esc(mgmtDraft(s, t)) + '</textarea></div>';
@@ -2432,8 +2437,8 @@
     h += '<div class="btnrow" style="margin-top:10px">' +
       (r && r.items.length ? '<button class="bigbtn kaam" data-act="m-copy" data-id="' + id + '">📋 Copy reply</button>' +
         '<button class="bigbtn teal" data-act="m-reply" data-id="' + id + '">↩ Reply in group</button>' : '') +
-      (MGMT.erp.connected ? '<button class="bigbtn grey" data-act="m-check" data-id="' + id + '"' + (checking ? ' disabled' : '') + '>' + (checking ? '↻ Checking…' : '↻ Re-check ERP') + '</button>' : '') +
-      (t.done ? '<button class="bigbtn grey" data-act="m-undo" data-id="' + id + '">↺ Reopen</button>' : '<button class="bigbtn done" data-act="m-done" data-id="' + id + '">✓ Done</button>') +
+      (MGMT.erp.connected && !t.auto ? '<button class="bigbtn grey" data-act="m-check" data-id="' + id + '"' + (checking ? ' disabled' : '') + '>' + (checking ? '↻ Checking…' : '↻ Re-check ERP') + '</button>' : '') +
+      (t.auto ? '' : t.done ? '<button class="bigbtn grey" data-act="m-undo" data-id="' + id + '">↺ Reopen</button>' : '<button class="bigbtn done" data-act="m-done" data-id="' + id + '">✓ Done</button>') +
       '</div><div class="mmeta">' + (r ? 'Checked in ERP ' + esc(fmtTime(r.checked)) : '') + (t.done ? (r ? ' · ' : '') + 'Done ' + esc(fmtTime(t.doneAt)) : '') + '</div></div>';
     return h;
   }

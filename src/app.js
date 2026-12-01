@@ -1595,8 +1595,10 @@ function lineLabel(s) {
 
 // The task's lines to look up. A numbered list ("1. …", "2) …") gives one line per number; otherwise bullets, else
 // every line that names an MREQ or PO number. A message that names no number and has no list has nothing to look up.
+// A line about buying something: only those are searched in ERP when they carry no MREQ / PO number.
+const BUY_RE = /\b(PO|POs|MREQ|quotation|quote|supplier|vendor|purchase)\b/i;
 export function parseMgmtTask(text) {
-  const raw = String(text || '').replace(/\r/g, '');
+  const raw = String(text || '').replace(/\r/g, '').replace(/[*~]+/g, '');      // WhatsApp *bold* and ~strike~ marks
   const lines = raw.split('\n').map(l => l.replace(/\s+/g, ' ').trim());
   let items = [];
   lines.forEach(l => { const m = l.match(/^(\d{1,2})\s*[.)]\s*(\S.*)$/); if (m) items.push({ n: Number(m[1]), text: m[2] }); });
@@ -1605,11 +1607,13 @@ export function parseMgmtTask(text) {
     items = (bullets.length ? bullets : lines.filter(l => { const r = refsIn(l); return r.mrs.length || r.pos.length; }))
       .map((t, i) => ({ n: i + 1, text: t }));
   }
-  return items.map(it => {
-    const r = refsIn(it.text);
-    const h = r.mrs.length || r.pos.length ? { suppliers: [], words: [] } : hintsIn(it.text);
-    return Object.assign(it, r, h);
+  items = items.map(it => {
+    const r = refsIn(it.text), buy = BUY_RE.test(it.text);
+    const h = r.mrs.length || r.pos.length || !buy ? { suppliers: [], words: [] } : hintsIn(it.text);
+    return Object.assign(it, r, h, { buy });
   });
+  // A list with no number and nothing about buying (a truck rate, a meeting) is not for ERP.
+  return items.some(it => it.mrs.length || it.pos.length || it.buy) ? items : [];
 }
 
 function mgPo(d) {
@@ -1785,9 +1789,10 @@ export async function checkMgmtTask(env, text) {
       r.reply = refs.map(x => x.reply).join(' ');
       return r;
     }
+    const label = lineLabel(it.text);
+    if (!it.buy) { r.reply = label + ': [update]'; r.note = 'Not a purchase line'; return r; }
     const s = searches[it.n + ':' + it.text] || { suppliers: [], requests: [] };
     r.search = Object.assign({ words: it.words, hints: it.suppliers }, s);
-    const label = lineLabel(it.text);
     const sup = s.suppliers.find(x => x.matches.length === 1) || s.suppliers[0];
     const latest = sup && sup.pos.length ? pos[sup.pos[0]] : null;
     if (latest) {
@@ -1807,6 +1812,25 @@ export async function checkMgmtTask(env, text) {
     return r;
   });
   out.pos = pos;
+  return out;
+}
+
+// The task number's own notices: "📌 *Task #435* for Neeraj — …" assigns a task; "✅ #33 …: closed by Anant.",
+// "✖ #254 …: cancelled by Hitesh.", "📅 #341 …: Neeraj will finish by 28 Nov." and "📨 #155 …: Neeraj says it's done"
+// only report on one. A notice needs no answer, so it is listed as done; a task that was later closed or cancelled is done too.
+const TS_TASK_RE = /\bTask\s*#(\d+)\b/i, TS_NOTICE_RE = /^[^\w#]{0,6}#(\d+)\b/, TS_CLOSED_RE = /\b(closed|cancell?ed)\b/i;
+export function mgmtNotices(tasks) {          // tasks: [{ id, t, text }] → { id: reason it needs nothing more }
+  const out = {}, closed = {};
+  tasks.forEach(x => {
+    const txt = String(x.text || '').replace(/[*~_]+/g, '').trim(), m = txt.match(TS_NOTICE_RE);
+    if (!m || TS_TASK_RE.test(txt.slice(0, 30))) return;
+    out[x.id] = 'Notice from the task system';
+    if (TS_CLOSED_RE.test(txt) && (!closed[m[1]] || x.t > closed[m[1]].t)) closed[m[1]] = { t: x.t, how: (txt.match(TS_CLOSED_RE) || [''])[0].toLowerCase() };
+  });
+  tasks.forEach(x => {
+    const m = String(x.text || '').replace(/[*~_]+/g, '').slice(0, 40).match(TS_TASK_RE);
+    if (m && closed[m[1]] && closed[m[1]].t >= x.t) out[x.id] = 'Task #' + m[1] + ' was ' + closed[m[1]].how + ' in the task system';
+  });
   return out;
 }
 
@@ -1843,6 +1867,12 @@ export async function getMgmtTasks(env) {
     src.tasks.push({ id: r.id, t: r.t, chat: r.chat, chatName: names[r.chat] || prettyJid(r.chat), text: String(r.text).slice(0, 4000),
       done: !!r.done_at, doneAt: r.done_at || 0, checked: r.checked || 0, result });
   }
+  const tsk = out.sources.find(s => s.key === 'tasks'), auto = mgmtNotices(tsk.tasks);
+  tsk.tasks = tsk.tasks.filter(t => {
+    if (!auto[t.id] || t.done) return true;
+    t.done = true; t.doneAt = t.t; t.auto = auto[t.id];
+    return t.t >= keep;
+  });
   return out;
 }
 

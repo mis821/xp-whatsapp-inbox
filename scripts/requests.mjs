@@ -34,7 +34,7 @@
 //                                            documents would be offered for, and whether WaSender accepts a PDF upload (a blank
 //                                            one-page PDF). Nothing is sent to anyone; the key is never printed.
 import { execFileSync } from 'node:child_process';
-import { GREETINGS, greetingFor, parseRecoTask, findErpDocs, matchSupplierGroup, waUpload, MGMT_SOURCES } from '../src/app.js';
+import { GREETINGS, greetingFor, parseRecoTask, findErpDocs, matchSupplierGroup, waUpload, MGMT_SOURCES, mgmtNotices } from '../src/app.js';
 const MGMT_GROUP_TEST = /neeraj\s*sharma\s*x\s*mgmt/i;
 
 const STATUSES = ['asked', 'working', 'done', 'failed'];
@@ -82,10 +82,15 @@ function mgmtTasks() {
     if (!src || !String(r.text || '').trim()) continue;
     let res = null;
     try { res = r.result ? JSON.parse(r.result) : null; } catch (e) { res = null; }
-    tasks.push({ id: r.id, source: src.key, ist: new Date(r.t + 19800000).toISOString().slice(0, 16).replace('T', ' '), done: !!r.done_at,
-      checked: !!r.checked, lines: res ? res.items.length : null, text: String(r.text).replace(/\s+/g, ' ').slice(0, 160) });
-    if (!r.done_at && res && res.pos) Object.values(res.pos).forEach(p => { if (p.docstatus === 1 && p.received < 100) pos.add(p.name); });
+    tasks.push({ id: r.id, t: r.t, source: src.key, ist: new Date(r.t + 19800000).toISOString().slice(0, 16).replace('T', ' '), done: !!r.done_at,
+      checked: !!r.checked, lines: res ? res.items.length : null, text: String(r.text).replace(/\s+/g, ' ').slice(0, 160), pos: res && res.pos ? res.pos : {} });
   }
+  const auto = mgmtNotices(tasks.filter(t => t.source === 'tasks'));
+  tasks.forEach(t => {
+    if (auto[t.id]) { t.done = true; t.auto = auto[t.id]; }
+    if (!t.done) Object.values(t.pos).forEach(p => { if (p.docstatus === 1 && p.received < 100) pos.add(p.name); });
+    delete t.pos; delete t.t;
+  });
   const open = tasks.filter(t => !t.done);
   return { groups: groups.map(g => g.name), tasks, open, newest: tasks.length ? tasks[0].ist : '', pos: [...pos] };
 }

@@ -943,7 +943,7 @@ await rpc('setWaLockMinutes', 15);
     tq('v2', 1, 'H@lid', 'Visitor at the gate — Bawal 379 Plant\nRahul\nhttps://tools.xpertpack.in/visitors/a/ZOX')], { 'task:LYTX': N0 }, N0);
   const dk = k => dc.find(c => c.key === k);
   assert.deepEqual(dc.filter(c => !c.done).map(c => c.title || c.text.slice(0, 20)).sort(),
-    ['*Scrap rates — week', '*Scrap rates still n', 'Get quotes for VIG sheeter machine cutting', 'Get warm LED drop lighting for Dispatch',
+    ['*Scrap rates still n', '*Scrap rates — week ', 'Get quotes for VIG sheeter machine cutting', 'Get warm LED drop lighting for Dispatch',
      'Taisheng TSV2-1628 spares: get 2 local quotes', 'Visitor at the gate '],
     'open: the digest\'s tasks (one ticked off here), a new task, and today\'s visitor');
   assert.deepEqual([dk('sGnW').reminders, dk('sGnW').ids.sort().join(), dk('sGnW').from, dk('sGnW').noCheck],

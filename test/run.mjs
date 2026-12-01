@@ -875,6 +875,11 @@ await rpc('setWaLockMinutes', 15);
   assert.deepEqual(parseMgmtTask('PO-HR0900 aur PO 17124 ka status? MREQ 61698').map(i => [i.mrs, i.pos]), [[['MREQ-61698'], ['PO-HR0900', 'PO-17124']]]);
   assert.deepEqual(parseMgmtTask('PO raise karo, delivery date batao'), [], 'no number and no list: nothing to look up');
   assert.deepEqual(parseMgmtTask('Neeraj, I need a truck rate: Bawal → Chennai.\n1. Rate per full truck\n2. Transit days'), [], 'a list with nothing about buying is not for ERP');
+  assert.deepEqual(parseMgmtTask('What is the use and purpose of this? Which client is this used in?\nPO-HR1049 dated 30-Nov\n' +
+    'Supplier: Tanishka Trading Company-S002435\n• Cast nylon sheet · 600 KG').map(i => [i.n, i.text, i.pos]), [[1, 'PO-HR1049 dated 30-Nov', ['PO-HR1049']]],
+    'a PO number above a bullet that only describes the item');
+  assert.deepEqual(parseMgmtTask('About PO-HR0900:\n1. MREQ-64605 status\n2. Dock lift quotation').map(i => [i.n, i.text]),
+    [[1, 'MREQ-64605 status'], [2, 'Dock lift quotation'], [3, 'About PO-HR0900:']], 'a numbered list keeps its numbers; a line outside it comes after');
   const bold = parseMgmtTask('1. *MREQ-64605 – Super refractory castable × 50 – बहुत ज़रूरी।* आज PO बताएं\n2. *Dock lift – Gandhi Automation:* PO raise करवाएं\n3. *Die cost norm* — kab tak?');
   assert.deepEqual(bold.map(i => [i.mrs, i.suppliers, i.buy]), [[['MREQ-64605'], [], true], [[], ['Gandhi Automation'], true], [[], [], false]],
     "WhatsApp's *bold* marks are ignored; a line that is not about buying is not searched");

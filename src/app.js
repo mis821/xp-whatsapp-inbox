@@ -1600,14 +1600,23 @@ const BUY_RE = /\b(PO|POs|MREQ|quotation|quote|supplier|vendor|purchase)\b/i;
 export function parseMgmtTask(text) {
   const raw = String(text || '').replace(/\r/g, '').replace(/[*~]+/g, '');      // WhatsApp *bold* and ~strike~ marks
   const lines = raw.split('\n').map(l => l.replace(/\s+/g, ' ').trim());
-  let items = [];
-  lines.forEach(l => { const m = l.match(/^(\d{1,2})\s*[.)]\s*(\S.*)$/); if (m) items.push({ n: Number(m[1]), text: m[2] }); });
-  if (!items.length) {
-    const bullets = lines.filter(l => /^[•*▪◦-]\s+\S/.test(l)).map(l => l.replace(/^[•*▪◦-]\s+/, ''));
-    items = (bullets.length ? bullets : lines.filter(l => { const r = refsIn(l); return r.mrs.length || r.pos.length; }))
-      .map((t, i) => ({ n: i + 1, text: t }));
-  }
-  items = items.map(it => {
+  const hasRef = t => { const r = refsIn(t); return r.mrs.length || r.pos.length; };
+  const numbered = [], bullets = [];
+  lines.forEach((l, idx) => {
+    const m = l.match(/^(\d{1,2})\s*[.)]\s*(\S.*)$/), b = l.match(/^[•▪◦-]\s+(\S.*)$/);
+    if (m) numbered.push({ idx, n: Number(m[1]), text: m[2] }); else if (b) bullets.push({ idx, text: b[1] });
+  });
+  // The list (numbered, else bullets) when it is about buying; plus any other line that names an MREQ or PO number
+  // ("PO-HR1049 dated 30-Nov" above a bullet that only describes the item).
+  let list = numbered.length ? numbered : bullets;
+  if (!list.some(it => hasRef(it.text) || BUY_RE.test(it.text))) list = [];
+  const extra = lines.map((text, idx) => ({ idx, text })).filter(x => x.text && hasRef(x.text) && !list.some(it => it.idx === x.idx));
+  let items;
+  if (list === numbered && numbered.length) {      // the list keeps its own numbers; other lines follow it
+    let next = Math.max(...numbered.map(it => it.n));
+    items = numbered.concat(extra.map(x => Object.assign(x, { n: ++next })));
+  } else items = list.concat(extra).sort((a, b) => a.idx - b.idx).map((it, i) => Object.assign(it, { n: i + 1 }));
+  items = items.map(({ n, text: t }) => ({ n, text: t })).map(it => {
     const r = refsIn(it.text), buy = BUY_RE.test(it.text);
     const h = r.mrs.length || r.pos.length || !buy ? { suppliers: [], words: [] } : hintsIn(it.text);
     return Object.assign(it, r, h, { buy });

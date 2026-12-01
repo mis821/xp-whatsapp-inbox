@@ -104,6 +104,10 @@ if (ACTION === 'list') {
   const m = mgmtTasks();
   console.log('MGMT_GROUPS ' + JSON.stringify(m.groups));
   console.log('MGMT_TASKS ' + JSON.stringify(m.tasks.slice(0, 40)));
+  // How the open cards start (digits as N), most common first — to see which kinds of message they are.
+  const kinds = {};
+  m.open.forEach(t => { const k = (t.num ? '#task ' : '') + t.text.slice(0, 32).replace(/\d+/g, 'N'); kinds[k] = (kinds[k] || 0) + 1; });
+  console.log('MGMT_OPEN_KINDS ' + JSON.stringify(Object.entries(kinds).sort((a, b) => b[1] - a[1]).slice(0, 80)));
   console.log('MGMT_JSON ' + JSON.stringify({ open: m.open.length, newest: m.newest, pos: m.pos }));
 } else if (ACTION === 'tasksources') {
   // Where the task system's messages come from (read only): every chat and sender of the last 30 days whose messages are

@@ -1950,7 +1950,7 @@ export function buildTaskCards(msgs, marks, now) {
   });
   const INFO = ['notice', 'closure', 'ack', 'nudge', 'digest'];
   // A message of the same kind as a newer one ("Scrap rates still not filed — week of …") is replaced by it.
-  const stem = it => tsNorm(String(it.m.text || '').split('\n').find(l => l.trim()).replace(/\d+/g, '')).slice(0, 25);
+  const stem = it => tsNorm(String(it.m.text || '').split('\n').find(l => l.trim()).replace(/\d+/g, '')).slice(0, 15);
   const newest = {};
   cards.forEach(c => { const o = c.members.length === 1 && c.members[0].kind === 'other' ? c.members[0] : null;
     if (o && stem(o).length >= 10 && (!newest[stem(o)] || newest[stem(o)] < o.m.t)) newest[stem(o)] = o.m.t; });

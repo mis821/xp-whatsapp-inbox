@@ -938,11 +938,12 @@ await rpc('setWaLockMinutes', 15);
     tq('pv2', 29, 'G@g.us', '📌 *Task #339* for Neeraj — from Anant\nPaper Vantage: 12 debit notes not in their books\nDue: 30 Nov'),
     tq('sc1', 60, 'G@g.us', '*Scrap rates still not filed — week of 23-29 Nov 2026*\n*1,200 kg* has gone out'),
     tq('sc2', 4, 'G@g.us', '*Scrap rates still not filed — week of 30 Nov - 06 Dec 2026*\n*0 kg* has gone out'),
+    tq('sw1', 80, 'G@g.us', '*Scrap rates — week of 23-29 Nov 2026*\nLast filed …'), tq('sw2', 20, 'G@g.us', '*Scrap rates — week of 30 Nov - 06 Dec 2026*\nLast filed …'),
     tq('ak', 2, 'H@lid', 'Done, thanks Neeraj 👍'), tq('v1', 30, 'H@lid', 'Visitor at the gate — Bawal 379 Plant\nAyush Pradhan\nhttps://tools.xpertpack.in/visitors/a/TeX'),
     tq('v2', 1, 'H@lid', 'Visitor at the gate — Bawal 379 Plant\nRahul\nhttps://tools.xpertpack.in/visitors/a/ZOX')], { 'task:LYTX': N0 }, N0);
   const dk = k => dc.find(c => c.key === k);
   assert.deepEqual(dc.filter(c => !c.done).map(c => c.title || c.text.slice(0, 20)).sort(),
-    ['*Scrap rates still n', 'Get quotes for VIG sheeter machine cutting', 'Get warm LED drop lighting for Dispatch',
+    ['*Scrap rates — week', '*Scrap rates still n', 'Get quotes for VIG sheeter machine cutting', 'Get warm LED drop lighting for Dispatch',
      'Taisheng TSV2-1628 spares: get 2 local quotes', 'Visitor at the gate '],
     'open: the digest\'s tasks (one ticked off here), a new task, and today\'s visitor');
   assert.deepEqual([dk('sGnW').reminders, dk('sGnW').ids.sort().join(), dk('sGnW').from, dk('sGnW').noCheck],

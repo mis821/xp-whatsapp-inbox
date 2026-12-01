@@ -294,6 +294,38 @@
   .bulk { max-height: 300px; overflow: auto; font-size: 12px; line-height: 1.7; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--soft); }
   table.rt.pay input[type=checkbox] { width: 16px; height: 16px; cursor: pointer; }
   table.rt.pay input[type=checkbox]:disabled { cursor: not-allowed; opacity: .4; }
+  /* 🗂️ Mgmt Tasks */
+  .subtabs { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+  .subtab { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 10px 16px; border: 1px solid var(--line);
+            border-radius: 10px; background: var(--card); cursor: pointer; min-width: 240px; text-align: left; }
+  .subtab .sn { font-size: 15px; font-weight: 800; display: flex; gap: 8px; align-items: center; }
+  .subtab .sl { font-size: 12px; color: var(--sub); font-weight: 600; }
+  .subtab .badge { background: var(--brand); color: #fff; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px; }
+  .subtab .badge:empty { display: none; }
+  .subtab.active { border-color: var(--brand); box-shadow: inset 0 -3px 0 var(--brand); }
+  .mtasks { display: flex; flex-direction: column; gap: 12px; }
+  .pcard.mtask { cursor: default; }
+  .pcard.v-missing, .pcard.v-todo { border-left-color: var(--red); } .pcard.v-wait { border-left-color: var(--amber); }
+  .pcard.v-open { border-left-color: var(--blue); } .pcard.v-done { border-left-color: var(--green); } .pcard.v-check { border-left-color: var(--slate); }
+  .mtask .msgtext { white-space: pre-wrap; background: var(--soft); border-radius: 8px; padding: 8px 10px; }
+  table.rt.mt th, table.rt.mt td { text-align: left; vertical-align: top; white-space: normal; }
+  table.rt.mt td.mn { width: 28px; font-weight: 700; }
+  table.rt.mt td.mask { width: 28%; min-width: 180px; }
+  table.rt.mt td.mv { width: 150px; }
+  .vpill { display: inline-block; font-size: 11px; font-weight: 800; border-radius: 999px; padding: 2px 9px; color: #fff; white-space: nowrap; }
+  .vpill.v-missing, .vpill.v-todo { background: var(--red); } .vpill.v-wait { background: var(--amber); } .vpill.v-open { background: var(--blue); }
+  .vpill.v-done { background: var(--green); } .vpill.v-check { background: var(--slate); }
+  .mdet { font-size: 12px; line-height: 1.6; }
+  .mdet .mh { font-weight: 700; }
+  .mdet ul { margin: 2px 0 4px; padding-left: 18px; }
+  .mdet .fu { color: #92400e; white-space: pre-wrap; }
+  .mdet a { color: var(--blue); text-decoration: none; } .mdet a:hover { text-decoration: underline; }
+  .mreply { margin-top: 10px; }
+  .mreply label { font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: .3px; color: var(--sub); }
+  .mreply textarea { width: 100%; min-height: 70px; padding: 9px 10px; border: 1px solid #d0d3d9; border-radius: 8px; font-size: 13px; line-height: 1.5;
+                     background: var(--card); resize: vertical; margin-top: 4px; }
+  .mmeta { font-size: 11px; color: var(--sub); margin-top: 6px; }
+  @media (prefers-color-scheme: dark) { .mdet .fu { color: #fcd34d; } }
 </style>
 </head>
 <body>
@@ -303,6 +335,7 @@
     <button class="tab" data-view="reco">🧾 Reconciliation <span class="badge" id="b-reco"></span></button>
     <button class="tab" data-view="pay">💸 Payment Advices <span class="badge" id="b-pay"></span></button>
     <button class="tab" data-view="owners">👑 Owners <span class="badge" id="b-owners"></span></button>
+    <button class="tab" data-view="mgmt">🗂️ Mgmt Tasks <span class="badge" id="b-mgmt"></span></button>
     <button class="tab" data-view="kaam">✅ Work List <span class="badge" id="b-kaam"></span></button>
     <button class="tab" data-view="review">🌆 Daily Review</button>
     <button class="tab" data-view="inbox">💬 All Chats</button>
@@ -404,6 +437,23 @@
     <div class="chips" id="ochips"></div>
     <div class="count" id="ocount"></div>
     <div class="split"><div id="olist"></div><aside class="detail" id="odetail"></aside></div>
+  </section>
+
+  <!-- ============ MGMT TASKS (8447731710: Hitesh Sir's special tasks · 8383076593: task management) ============ -->
+  <section id="v-mgmt" hidden>
+    <p class="viewnote">Tasks posted in the <b>Neeraj Sharma X Mgmt</b> group by the two task numbers, one sub-tab each. Every MREQ and PO number
+      in a task is checked in ERP automatically — the material request and its items, its POs (approved or still awaiting approval), quotations,
+      and the follow-up sheet's remarks — and a reply is drafted from what ERP shows. Check the draft, fill in anything in <b>[brackets]</b>,
+      then <b>📋 Copy</b> it or press <b>↩ Reply in group</b>. Mark the task <b>✓ Done</b> once it is answered.</p>
+    <div class="subtabs" id="msub"></div>
+    <div class="toolbar">
+      <input type="search" id="mq" placeholder="Search task text, MREQ or PO number…">
+      <button class="btn" id="mgmtRecheck" title="Ask ERP again about every open task on this tab">↻ Re-check ERP</button>
+    </div>
+    <div class="chips" id="mchips"></div>
+    <div id="merp"></div>
+    <div class="count" id="mcount"></div>
+    <div id="mlist"><div class="empty">Loading…</div></div>
   </section>
 
   <section id="v-inbox" hidden>
@@ -2250,14 +2300,215 @@
   });
   $('cqClose').addEventListener('click', function () { $('cqBox').hidden = true; CSEL = ''; document.querySelectorAll('#csess .pcard.sel').forEach(function (c) { c.classList.remove('sel'); }); });
   rpc('getClaudeRequests', [], function (x) { $('b-claude').textContent = openRequests(x.items) || ''; });
+  loadMgmt();
 
   // ---------- view switching ----------
+  // ---------- 🗂️ Mgmt Tasks (8447731710: Hitesh Sir's special tasks · 8383076593: task management) ----------
+  var MGMT = null, MSRC = store('msrc') || 'hitesh', MQ = '', MF = 'open', MGMT_BUSY = false;
+  var MCHECK = {}, MERR = {}, MEDIT = {};       // being checked now · last check failed · drafts as edited (task id → text)
+  var V_LABEL = { missing: 'Not in ERP', todo: 'No PO yet', wait: 'Awaiting approval', open: 'PO approved', done: 'Received', check: 'Check manually' };
+  var V_RANK = { missing: 5, todo: 4, wait: 3, check: 2, open: 1, done: 0 };
+  var ST_ICON = { received: '✅ received', ordered: '✅ ordered', awaiting: '⏳ PO awaiting approval', none: '❌ no PO yet' };
+  function loadMgmt() {
+    if (MGMT_BUSY) return;
+    MGMT_BUSY = true;
+    rpc('getMgmtTasks', [], function (d) {
+      MGMT_BUSY = false;
+      if (MGMT) d.sources.forEach(function (s) { s.tasks.forEach(function (t) {     // an answer that came in meanwhile is kept
+        var old = mgmtTask(t.id); if (old && old.checked > t.checked) { t.checked = old.checked; t.result = old.result; } }); });
+      MGMT = d; renderMgmt(); mgmtCheckNext();
+    }, function (e) { MGMT_BUSY = false; if (!MGMT) $('mlist').innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; });
+  }
+  function mgmtSrc() { return MGMT ? MGMT.sources.filter(function (s) { return s.key === MSRC; })[0] || MGMT.sources[0] : null; }
+  function mgmtTask(id) {
+    var t = null;
+    (MGMT ? MGMT.sources : []).forEach(function (s) { s.tasks.forEach(function (x) { if (x.id === id) t = x; }); });
+    return t;
+  }
+  function mgmtSrcOf(id) {
+    var r = null;
+    (MGMT ? MGMT.sources : []).forEach(function (s) { s.tasks.forEach(function (x) { if (x.id === id) r = s; }); });
+    return r;
+  }
+  function mgmtStale(t) { return !t.done && (!t.checked || nowMs() - t.checked > MGMT.checkMs); }
+  // Open tasks without a fresh ERP answer are asked about one at a time — this sub-tab first, newest first.
+  function mgmtCheckNext() {
+    if (!MGMT || !MGMT.erp.connected || VIEW !== 'mgmt' || Object.keys(MCHECK).length) return;
+    var src = mgmtSrc(), order = [src].concat(MGMT.sources.filter(function (s) { return s !== src; })), next = null;
+    order.forEach(function (s) { s.tasks.forEach(function (t) { if (!next && mgmtStale(t) && !MERR[t.id]) next = t; }); });
+    if (next) mgmtCheck(next.id);
+  }
+  function mgmtCheck(id) {
+    MCHECK[id] = 1; delete MERR[id]; rerenderMgmtCard(id);
+    rpc('checkMgmtTask', [id], function (res) {
+      delete MCHECK[id];
+      var t = mgmtTask(id);
+      if (t) { t.result = res; t.checked = res.checked; }
+      rerenderMgmtCard(id); mgmtCheckNext();
+    }, function (e) { delete MCHECK[id]; MERR[id] = e.message; rerenderMgmtCard(id); mgmtCheckNext(); });
+  }
+  function mgmtWorst(t) {
+    var w = null;
+    (t.result ? t.result.items : []).forEach(function (i) { if (w === null || V_RANK[i.v] > V_RANK[w]) w = i.v; });
+    return w;
+  }
+  function mgmtDraft(s, t) {
+    if (MEDIT[t.id] != null) return MEDIT[t.id];
+    var r = t.result;
+    if (!r || !r.items.length) return '';
+    return s.hello + '\n' + r.items.map(function (i) { return i.n + '. ' + i.reply; }).join('\n');
+  }
+  function mgmtNote(i) {
+    if (i.refs.length === 1) return i.refs[0].note;
+    return V_LABEL[i.v] || i.v;
+  }
+  // Tall enough to read the whole draft: one row per line, more for long lines.
+  function mgmtRows(text) {
+    return Math.min(24, String(text || '').split('\n').reduce(function (n, l) { return n + Math.max(1, Math.ceil(l.length / 130)); }, 1));
+  }
+  function qtyS(n) { return String(Math.round(Number(n || 0) * 1000) / 1000); }
+  function d8(d) { var m = String(d || '').match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? m[3] + '-' + m[2] + '-' + m[1] : esc(d || ''); }
+  function erpLink(dt, name) {
+    return '<a href="' + esc(MGMT.erp.base + '/app/' + dt + '/' + encodeURIComponent(name)) + '" target="_blank" rel="noopener">' + esc(name) + '</a>';
+  }
+  function poLine(p) {
+    if (!p) return '';
+    var f = p.followup;
+    return '📄 ' + erpLink('purchase-order', p.name) + ' · ' + d8(p.date) + ' · ' + esc(p.supplierName) + ' · ₹' + inr(Math.round(p.amount)) +
+      ' · <b>' + esc(p.approval) + '</b>' + (p.need ? ' · delivery by ' + d8(p.need) : '') + ' · ' + Math.round(p.received) + '% received' +
+      (f && (f.notes || f.expected) ? '<div class="fu">🗒 Follow-up sheet' + (f.expected ? ' (expected ' + esc(f.expected) + ')' : '') + ': ' + esc(f.notes) + '</div>' : '');
+  }
+  function quoteLine(q) { return '💬 Quotation ' + esc(q.name) + ' · ' + d8(q.date) + (q.supplierName ? ' · ' + esc(q.supplierName) : '') + ' · ₹' + inr(Math.round(q.amount)); }
+  function mgmtDetail(i, r) {
+    var pos = r.pos || {};
+    var h = i.refs.map(function (x) {
+      if (!x.found) return '<div class="mh">' + esc(x.no) + ' — not found in ERP. Please check the number.</div>';
+      if (x.type === 'PO') return '<div>' + poLine(pos[x.po]) + '</div>';
+      var m = x.mr;
+      return '<div class="mh">' + erpLink('material-request', m.name) + ' · ' + esc(m.status) + ' · raised ' + d8(m.date) + (m.owner ? ' by ' + esc(m.owner) : '') +
+          (m.need ? ' · needed by ' + d8(m.need) : '') + '</div>' +
+        '<ul>' + m.items.map(function (it) {
+          return '<li>' + esc(it.item) + ' — ' + esc(qtyS(it.qty)) + ' ' + esc(it.uom) + ' · ' + (ST_ICON[it.state] || esc(it.state)) +
+            (it.pos.length ? ' (' + esc(it.pos.join(', ')) + ')' : '') + '</li>';
+        }).join('') + '</ul>' +
+        x.pos.map(function (n) { return '<div>' + poLine(pos[n]) + '</div>'; }).join('') +
+        x.quotes.map(function (q) { return '<div>' + quoteLine(q) + '</div>'; }).join('');
+    }).join('<div style="height:8px"></div>');
+    if (i.search) {
+      var s = i.search;
+      h += s.suppliers.map(function (x) {
+        return '<div class="mh">Supplier "' + esc(x.hint) + '" in ERP: ' + x.matches.map(function (m) { return esc(m.supplierName) + (m.code ? ' (' + esc(m.code) + ')' : ''); }).join(', ') + '</div>' +
+          (x.pos.length ? x.pos.map(function (n) { return '<div>' + poLine(pos[n]) + '</div>'; }).join('') : '<div>No PO to them in the last 6 months.</div>') +
+          (x.quotes.length ? x.quotes.map(function (q) { return '<div>' + quoteLine(q) + '</div>'; }).join('') : '<div>No quotation from them in the last 6 months.</div>');
+      }).join('');
+      var missed = s.hints.filter(function (hn) { return !s.suppliers.some(function (x) { return x.hint === hn; }); });
+      if (missed.length) h += '<div>No single supplier in ERP matches ' + missed.map(function (x) { return '"' + esc(x) + '"'; }).join(' or ') + '.</div>';
+      if (s.words.length) {
+        h += s.requests.length ? '<div class="mh">Material requests with "' + esc(s.words.join(' ')) + '" (last 6 months):</div><ul>' + s.requests.map(function (m) {
+          return '<li>' + erpLink('material-request', m.name) + ' · ' + d8(m.date) + ' · ' + esc(m.status) + ' · ' + esc(m.items.map(function (x) { return x.item; }).join(', ')) + '</li>';
+        }).join('') + '</ul>' : '<div>No material request with "' + esc(s.words.join(' ')) + '" in the last 6 months.</div>';
+      }
+      if (!s.hints.length && !s.words.length) h += '<div>Nothing on this line to look up in ERP — please check it yourself.</div>';
+    }
+    return h;
+  }
+  function mgmtCard(s, t) {
+    var r = t.result, w = mgmtWorst(t), checking = !!MCHECK[t.id], id = esc(t.id);
+    var h = '<div class="pcard mtask' + (w ? ' v-' + w : '') + (t.done ? ' is-done' : '') + '" id="mt-' + domId(t.id) + '">' +
+      '<div class="card-top"><span class="supplier">' + esc(t.chatName) + ' · ' + esc(s.phone) + '</span><span class="po-date">' + esc(fullTime(t.t)) + '</span></div>' +
+      '<div class="msgtext">' + esc(t.text) + '</div>';
+    if (MERR[t.id]) h += '<div class="banner red">⚠️ ' + esc(MERR[t.id]) + ' <a href="#" data-act="m-check" data-id="' + id + '">Try again</a></div>';
+    if (!r) h += '<div class="count">' + (checking ? '↻ Checking ERP…' : !MGMT.erp.connected ? 'ERP is not connected.' : t.done ? 'Not checked in ERP.' : 'Waiting for the ERP check…') + '</div>';
+    else if (!r.items.length) h += '<div class="count">This message names no MREQ or PO number and has no numbered list, so there is nothing to look up in ERP.</div>';
+    else {
+      h += '<div class="rwrap"><table class="rt mt"><thead><tr><th>#</th><th>Asked</th><th>ERP status</th><th>What ERP shows</th></tr></thead><tbody>' +
+        r.items.map(function (i) {
+          return '<tr><td class="mn">' + esc(i.n) + '</td><td class="mask">' + esc(i.text) + '</td><td class="mv"><span class="vpill v-' + esc(i.v) + '">' +
+            esc(mgmtNote(i)) + '</span></td><td class="mdet">' + mgmtDetail(i, r) + '</td></tr>';
+        }).join('') + '</tbody></table></div>' +
+        '<div class="mreply"><label for="md-' + domId(t.id) + '">Draft reply</label><textarea class="mdraft" id="md-' + domId(t.id) + '" data-id="' + id + '" rows="' +
+        mgmtRows(mgmtDraft(s, t)) + '">' + esc(mgmtDraft(s, t)) + '</textarea></div>';
+    }
+    h += '<div class="btnrow" style="margin-top:10px">' +
+      (r && r.items.length ? '<button class="bigbtn kaam" data-act="m-copy" data-id="' + id + '">📋 Copy reply</button>' +
+        '<button class="bigbtn teal" data-act="m-reply" data-id="' + id + '">↩ Reply in group</button>' : '') +
+      (MGMT.erp.connected ? '<button class="bigbtn grey" data-act="m-check" data-id="' + id + '"' + (checking ? ' disabled' : '') + '>' + (checking ? '↻ Checking…' : '↻ Re-check ERP') + '</button>' : '') +
+      (t.done ? '<button class="bigbtn grey" data-act="m-undo" data-id="' + id + '">↺ Reopen</button>' : '<button class="bigbtn done" data-act="m-done" data-id="' + id + '">✓ Done</button>') +
+      '</div><div class="mmeta">' + (r ? 'Checked in ERP ' + esc(fmtTime(r.checked)) : '') + (t.done ? (r ? ' · ' : '') + 'Done ' + esc(fmtTime(t.doneAt)) : '') + '</div></div>';
+    return h;
+  }
+  function mgmtVisible(src) {
+    var q = MQ.toLowerCase();
+    return src.tasks.filter(function (t) { return (MF === 'all' || (MF === 'done') === t.done) && (!q || t.text.toLowerCase().indexOf(q) !== -1); });
+  }
+  function renderMgmt() {
+    if (!MGMT) return;
+    var open = 0;
+    MGMT.sources.forEach(function (s) { s.open = s.tasks.filter(function (t) { return !t.done; }).length; open += s.open; });
+    $('b-mgmt').textContent = open || '';
+    if (VIEW !== 'mgmt') return;
+    var src = mgmtSrc();
+    $('msub').innerHTML = MGMT.sources.map(function (s) {
+      return '<button class="subtab' + (s.key === src.key ? ' active' : '') + '" data-act="msrc" data-k="' + esc(s.key) + '">' +
+        '<span class="sn">📱 ' + esc(s.phone.slice(0, 5) + ' ' + s.phone.slice(5)) + ' <span class="badge">' + (s.open || '') + '</span></span>' +
+        '<span class="sl">' + esc(s.label) + '</span></button>';
+    }).join('');
+    var n = function (f) { return src.tasks.filter(f).length; };
+    $('mchips').innerHTML = [['open', 'Open', n(function (t) { return !t.done; })], ['done', '✓ Done (last 7 days)', n(function (t) { return t.done; })],
+      ['all', 'All', src.tasks.length]].map(function (ch) {
+      return '<button class="chip' + (MF === ch[0] ? ' active' : '') + '" data-act="mf" data-f="' + ch[0] + '">' + esc(ch[1]) + '<span class="c">' + ch[2] + '</span></button>';
+    }).join('');
+    $('merp').innerHTML = (!MGMT.groups.length ? '<div class="banner amber">The dashboard has not seen the <b>Neeraj Sharma X Mgmt</b> group yet. Its tasks appear here ' +
+        'as soon as a message from the group arrives through WhatsApp Web.</div>' : '') +
+      (!MGMT.erp.connected ? '<div class="banner amber">🔌 <b>ERP is not connected yet.</b> Add the GitHub secret <b>ERP_API_TOKEN</b> and run <b>Actions → Deploy</b>; ' +
+        'until then the tasks are listed without the ERP check.</div>' : '');
+    var list = mgmtVisible(src);
+    $('mcount').textContent = list.length + (list.length === 1 ? ' task' : ' tasks') + ' from ' + src.phone + (MGMT.groups.length ? ' in ' + MGMT.groups.join(', ') : '');
+    $('mlist').innerHTML = list.length ? '<div class="mtasks">' + list.map(function (t) { return mgmtCard(src, t); }).join('') + '</div>'
+      : '<div class="empty">' + (MQ ? 'Nothing matches your search.' : MF === 'open' ? 'No open tasks from ' + esc(src.phone) + ' 🎉' : 'Nothing here yet.') + '</div>';
+  }
+  // One card only, so a draft being typed in another card keeps its cursor.
+  function rerenderMgmtCard(id) {
+    var el = $('mt-' + domId(id)), s = mgmtSrcOf(id), t = mgmtTask(id);
+    if (!el || !s || !t || VIEW !== 'mgmt') { renderMgmt(); return; }
+    el.outerHTML = mgmtCard(s, t);
+  }
+  function mgmtMark(id, done, btn) {
+    call('markMgmtTasks', [[id], done], function () {
+      var t = mgmtTask(id);
+      if (t) { t.done = done; t.doneAt = done ? nowMs() : 0; }
+      toast(done ? '✓ Marked done' : 'Reopened');
+      renderMgmt();
+    }, btn);
+  }
+  function openMgmtReply(id) {
+    var t = mgmtTask(id), ta = $('md-' + domId(id)), text = ta ? ta.value.trim() : '';
+    if (!t) return;
+    if (!text) { toast('The reply is empty'); return; }
+    var open = (text.match(/\[[^\]]{1,40}\]/g) || []).filter(function (x, i, a) { return a.indexOf(x) === i; });
+    openModal('↩ Reply in ' + t.chatName,
+      '<p class="hint">This reply goes to <b>' + esc(t.chatName) + '</b>, quoting the task message. WhatsApp Web sends it (or WaSender, if WhatsApp Web is closed).</p>' +
+      (open.length ? '<div class="banner amber">The reply still has ' + esc(open.join(', ')) + ' to fill in. Press Cancel to edit it first.</div>' : '') +
+      '<div class="bulk" style="white-space:pre-wrap">' + esc(text) + '</div>' +
+      '<label style="display:flex;gap:6px;align-items:center;margin-top:10px;font-size:13px"><input type="checkbox" id="m-done-after" checked> Mark this task done after sending</label>',
+      'Send reply', function (btn) {
+        var doneAfter = $('m-done-after').checked;
+        call('queueWaReply', [{ chat: t.chat, quote: t.id, text: text }], function (res) {
+          closeModal();
+          toast(res.sent ? '↩ Sent through WaSender (WhatsApp Web is closed)' : res.webLive ? '↩ Queued — WhatsApp Web will send it in about 10 seconds'
+            : '↩ Queued — it will be sent when WhatsApp Web opens');
+          if (doneAfter) mgmtMark(id, true);
+        }, btn);
+      });
+  }
+
   function setView(v) {
     VIEW = v;
     store('view', v);
     document.querySelectorAll('nav.views .tab').forEach(function (b) { b.classList.toggle('active', b.dataset.view === v); });
-    ['zaroori', 'tasks', 'reco', 'pay', 'owners', 'inbox', 'kaam', 'review', 'report', 'claude', 'setup'].forEach(function (k) { $('v-' + k).hidden = k !== v; });
+    ['zaroori', 'tasks', 'reco', 'pay', 'owners', 'mgmt', 'inbox', 'kaam', 'review', 'report', 'claude', 'setup'].forEach(function (k) { $('v-' + k).hidden = k !== v; });
     if (v === 'reco') { if (RECO) renderReco(); loadReco(); }
+    if (v === 'mgmt') { if (MGMT) renderMgmt(); loadMgmt(); }
     if (v === 'pay') { if (PAY) renderPay(); loadPay(false); }
     if (v === 'setup') loadSetup();
     if (v === 'report') loadReport();
@@ -2320,6 +2571,15 @@
       }, el);
     }
     else if (a === 'of') { OF = el.dataset.f; renderOwners(); }
+    else if (a === 'msrc') { MSRC = el.dataset.k; store('msrc', MSRC); renderMgmt(); mgmtCheckNext(); }
+    else if (a === 'mf') { MF = el.dataset.f; renderMgmt(); }
+    else if (a === 'm-check') {
+      if (MEDIT[id] != null && !confirm('Replace the reply you edited with a new draft from ERP?')) return;
+      delete MEDIT[id]; mgmtCheck(id);
+    }
+    else if (a === 'm-copy') { var mta = $('md-' + domId(id)); if (mta) copyText(mta.value); }
+    else if (a === 'm-reply') openMgmtReply(id);
+    else if (a === 'm-done' || a === 'm-undo') mgmtMark(id, a === 'm-done', el);
     else if (a === 'task-key-done' || a === 'task-key-undo') {
       var key = el.dataset.k, done = a === 'task-key-done';
       var ids = (D.flags || []).filter(function (f) { return isTaskFlag(f) && taskKeyOf(f) === key && (done ? !f.done : f.done); })
@@ -2387,6 +2647,7 @@
     }
   });
   document.addEventListener('input', function (e) {
+    if (e.target.classList && e.target.classList.contains('mdraft')) { MEDIT[e.target.dataset.id] = e.target.value; return; }
     if (e.target.id === 'n-find') {
       var sel = $('n-group').value;
       $('n-group').innerHTML = groupOptions(e.target.value, sel);
@@ -2409,6 +2670,14 @@
   $('payNoJid').addEventListener('click', payNoJidCsv);
   window.addEventListener('beforeunload', function (e) { if (PBULK) { e.preventDefault(); e.returnValue = ''; } });
   $('oq').addEventListener('input', function () { OQ = this.value.trim(); if (D) renderOwners(); });
+  $('mq').addEventListener('input', function () { MQ = this.value.trim(); renderMgmt(); });
+  $('mgmtRecheck').addEventListener('click', function () {
+    var src = mgmtSrc();
+    if (!src) return;
+    src.tasks.forEach(function (t) { if (!t.done) { t.checked = 0; delete MERR[t.id]; } });
+    toast('↻ Asking ERP again about ' + src.open + (src.open === 1 ? ' task' : ' tasks'));
+    renderMgmt(); mgmtCheckNext();
+  });
   $('q').addEventListener('input', function () {
     Q = this.value.trim(); HITS = null;
     if (D) renderInbox();
@@ -2433,7 +2702,10 @@
 
   // Every 3 minutes while the page is on screen — never while a form is open, so nothing typed is lost.
   setInterval(function () {
-    if (!document.hidden && $('modal').hidden && document.activeElement && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) load(true);
+    if (!document.hidden && $('modal').hidden && document.activeElement && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) {
+      load(true);
+      if (!Object.keys(MCHECK).length) loadMgmt();
+    }
   }, 180000);
   document.addEventListener('visibilitychange', function () {
     if (!document.hidden && D && nowMs() - D.now > 120000 && $('modal').hidden) load(true);

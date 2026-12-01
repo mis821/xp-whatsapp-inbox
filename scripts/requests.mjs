@@ -25,12 +25,17 @@
 //   ACTION=send GROUP='["name",…]' | PHONE=… TEXT=… [NAME=image URL] [PAUSE=seconds or seconds/batch/break]
 //                                          → send one message (or image + caption) to each listed group, or to one number;
 //                                            with a batch, up to 300 groups in one run (send runs queue one after another)
+//   ACTION=mgmt                            → the 🗂️ Mgmt Tasks the dashboard sees (messages from 8447731710 / 8383076593 in the
+//                                            management group), whether ERP has checked them, and the open POs they mention (read only)
+//   ACTION=followups TEXT='[{"po","mr","supplier","approval","expected","notes"},…]'
+//                                          → load the follow-up sheet's remarks per PO (replaces the earlier ones), shown on 🗂️ Mgmt Tasks
 //   ACTION=erpcheck [TEXT=number,number]   → whether ERP accepts ERP_API_TOKEN, where the 🧾 Reconciliation tab's document
 //                                            numbers (or the ones given) are found in ERP, which WhatsApp group each supplier's
 //                                            documents would be offered for, and whether WaSender accepts a PDF upload (a blank
 //                                            one-page PDF). Nothing is sent to anyone; the key is never printed.
 import { execFileSync } from 'node:child_process';
-import { GREETINGS, greetingFor, parseRecoTask, findErpDocs, matchSupplierGroup, waUpload } from '../src/app.js';
+import { GREETINGS, greetingFor, parseRecoTask, findErpDocs, matchSupplierGroup, waUpload, MGMT_SOURCES } from '../src/app.js';
+const MGMT_GROUP_TEST = /neeraj\s*sharma\s*x\s*mgmt/i;
 
 const STATUSES = ['asked', 'working', 'done', 'failed'];
 const sql = s => "'" + String(s).replace(/'/g, "''") + "'";
@@ -58,10 +63,59 @@ async function wa(method, path, payload) {
 const offline = e => /not connected/i.test(e.message);
 
 const { ACTION, ID = '', STATUS = '', REPLY = '' } = process.env;
+
+// 🗂️ Mgmt Tasks as the dashboard sees them: messages from the two task numbers in the management group (read only).
+function mgmtTasks() {
+  const groups = d1("SELECT jid, name FROM chats WHERE kind = 'group' AND name IS NOT NULL").filter(g => MGMT_GROUP_TEST.test(g.name));
+  const chats = groups.map(g => g.jid).concat(MGMT_SOURCES.map(s => '91' + s.phone + '@s.whatsapp.net'));
+  const rows = d1('SELECT m.id, m.t, m.chat, m.sender, m.sender_phone, substr(m.text, 1, 300) AS text, k.done_at, k.checked, k.result ' +
+    'FROM messages m LEFT JOIN mgmt_tasks k ON k.msg_id = m.id WHERE m.from_me = 0 AND m.chat IN (SELECT value FROM json_each(' + sql(JSON.stringify(chats)) + ')) ' +
+    'ORDER BY m.t DESC LIMIT 500');
+  const lids = [...new Set(rows.filter(r => !r.sender_phone && /@lid$/.test(r.sender || '')).map(r => String(r.sender)))];
+  const pns = {};
+  if (lids.length) d1('SELECT jid, pn FROM contacts WHERE pn IS NOT NULL AND jid IN (SELECT value FROM json_each(' + sql(JSON.stringify(lids)) + '))')
+    .forEach(c => { pns[c.jid] = String(c.pn).replace(/\D/g, ''); });
+  const tasks = [], pos = new Set();
+  for (const r of rows) {
+    const phone = (String(r.sender_phone || '').replace(/\D/g, '') || (/@s\.whatsapp\.net$/.test(r.sender || '') ? String(r.sender).split('@')[0].split(':')[0] : '') || pns[r.sender] || '').slice(-10);
+    const src = MGMT_SOURCES.find(s => s.phone === phone);
+    if (!src || !String(r.text || '').trim()) continue;
+    let res = null;
+    try { res = r.result ? JSON.parse(r.result) : null; } catch (e) { res = null; }
+    tasks.push({ id: r.id, source: src.key, ist: new Date(r.t + 19800000).toISOString().slice(0, 16).replace('T', ' '), done: !!r.done_at,
+      checked: !!r.checked, lines: res ? res.items.length : null, text: String(r.text).replace(/\s+/g, ' ').slice(0, 160) });
+    if (!r.done_at && res && res.pos) Object.values(res.pos).forEach(p => { if (p.docstatus === 1 && p.received < 100) pos.add(p.name); });
+  }
+  const open = tasks.filter(t => !t.done);
+  return { groups: groups.map(g => g.name), tasks, open, newest: tasks.length ? tasks[0].ist : '', pos: [...pos] };
+}
 if (ACTION === 'list') {
   const rows = d1("SELECT id, datetime(created/1000, 'unixepoch', '+330 minutes') AS created_ist, status, session, session_title, text, reply " +
     "FROM requests WHERE status IN ('new', 'asked', 'working') ORDER BY created");
   console.log('REQUESTS_JSON ' + JSON.stringify(rows));
+  // For the hourly check: open 🗂️ Mgmt Tasks, and the approved, not yet received POs they mention —
+  // the ones whose follow-up remarks are worth loading from the follow-up sheet.
+  try { const m = mgmtTasks(); console.log('MGMT_JSON ' + JSON.stringify({ open: m.open.length, newest: m.newest, pos: m.pos })); }
+  catch (e) { console.log('MGMT_JSON ' + JSON.stringify({ error: e.message.slice(0, 200) })); }
+} else if (ACTION === 'mgmt') {
+  const m = mgmtTasks();
+  console.log('MGMT_GROUPS ' + JSON.stringify(m.groups));
+  console.log('MGMT_TASKS ' + JSON.stringify(m.tasks.slice(0, 40)));
+  console.log('MGMT_JSON ' + JSON.stringify({ open: m.open.length, newest: m.newest, pos: m.pos }));
+} else if (ACTION === 'followups') {
+  const rows = JSON.parse(process.env.TEXT || '[]');
+  if (!Array.isArray(rows)) throw new Error('TEXT must be a JSON list of {po, mr, supplier, approval, expected, notes}');
+  const clean = rows.filter(r => r && /^PO-[A-Z0-9-]{3,24}$/i.test(String(r.po || '').trim())).map(r => ({
+    po: String(r.po).trim().toUpperCase(), mr: String(r.mr || '').slice(0, 60), supplier: String(r.supplier || '').slice(0, 120),
+    approval: String(r.approval || '').slice(0, 40), expected: String(r.expected || '').slice(0, 20), notes: String(r.notes || '').slice(0, 600) }));
+  if (!clean.length) throw new Error('No rows with a PO number');
+  const before = Number((d1('SELECT COUNT(*) AS n FROM followup_notes')[0] || {}).n) || 0;
+  d1('DELETE FROM followup_notes');
+  d1('INSERT INTO followup_notes (po, mr, supplier, approval, expected, notes, updated) SELECT json_extract(value, \'$.po\'), json_extract(value, \'$.mr\'), ' +
+    "json_extract(value, '$.supplier'), json_extract(value, '$.approval'), json_extract(value, '$.expected'), json_extract(value, '$.notes'), " + Date.now() +
+    ' FROM json_each(' + sql(JSON.stringify(clean)) + ') WHERE true ON CONFLICT(po) DO UPDATE SET mr = excluded.mr, supplier = excluded.supplier, ' +
+    'approval = excluded.approval, expected = excluded.expected, notes = excluded.notes, updated = excluded.updated');
+  console.log('FOLLOWUPS_JSON ' + JSON.stringify({ before, after: Number((d1('SELECT COUNT(*) AS n FROM followup_notes')[0] || {}).n) || 0 }));
 } else if (ACTION === 'update') {
   if (!/^[a-f0-9]{4,16}$/.test(ID)) throw new Error('Bad request id: ' + ID);
   if (!STATUSES.includes(STATUS)) throw new Error('Status must be one of ' + STATUSES.join(', '));
@@ -421,5 +475,5 @@ if (ACTION === 'list') {
   try { console.log('WA_UPLOAD ' + JSON.stringify({ ok: true, host: new URL(await waUpload(process.env, blank, 'application/pdf')).host })); }
   catch (e) { console.log('WA_UPLOAD ' + JSON.stringify({ ok: false, error: e.message.slice(0, 200) })); }
 } else {
-  throw new Error('ACTION must be list, update, sessions, groups, grouplist, erplist, suppliergroups, rename, addmember, queueadd, removemember, checkmember, admins, groupadmins, invitelinks, status, send, greet or erpcheck');
+  throw new Error('ACTION must be list, update, sessions, mgmt, followups, groups, grouplist, erplist, suppliergroups, rename, addmember, queueadd, removemember, checkmember, admins, groupadmins, invitelinks, status, send, greet or erpcheck');
 }

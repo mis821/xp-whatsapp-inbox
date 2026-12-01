@@ -3,7 +3,8 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { makeD1 } from './d1.mjs';
-import { makeWorker, dayKey, parseKaam, shortParty, briefText, flagReasons, ownerOf, taskKey, paymentChats, parseRecoTask, docKey, matchSupplierGroup, supplierCode } from '../src/app.js';
+import { makeWorker, dayKey, parseKaam, shortParty, briefText, flagReasons, ownerOf, taskKey, paymentChats, parseRecoTask, docKey, matchSupplierGroup, supplierCode,
+  parseMgmtTask, checkMgmtTask, checkNewMgmtTasks, inr, ddmmyyyy } from '../src/app.js';
 
 const ROOT = new URL('..', import.meta.url).pathname;
 const ME_PN = '919999900000', ME_LID = '123450000000001';
@@ -663,15 +664,23 @@ await rpc('setWaLockMinutes', 15);
     if (u.pathname.startsWith('/api/resource/')) {
       const dt = decodeURIComponent(u.pathname.slice('/api/resource/'.length));
       const filters = JSON.parse(u.searchParams.get('filters'));
-      const ok = x => filters.every(([field, op, val]) => {
+      // Rows with child-table fields are stored flat, one per child row, as ERP returns them; a child filter
+      // ["Purchase Order Item", "material_request", "in", […]] is checked on that row.
+      const ok = x => filters.every(f => {
+        const [field, op, val] = f.length === 4 ? f.slice(1) : f;
         const v = x[field];
         if (op === 'in') return val.includes(v);
         if (op === 'like') return new RegExp('^' + val.split('%').map(s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$', 'i').test(v);
         if (op === '=') return v === val;
+        if (op === '!=') return v !== val;
         if (op === '>=') return String(v) >= String(val);
         throw new Error('the fake ERP has no operator ' + op);
       });
-      const fields = JSON.parse(u.searchParams.get('fields'));
+      const fields = JSON.parse(u.searchParams.get('fields')).map(f => f.replace(/^`[^`]+`\./, ''));
+      const order = u.searchParams.get('order_by') || '';
+      if (fields.some(f => f !== 'name' && JSON.parse(u.searchParams.get('fields')).some(x => x.startsWith('`'))) && !/`tab/.test(order)) {
+        return new Response('{"exception":"Column \'modified\' in ORDER BY is ambiguous"}', { status: 500 });
+      }
       const data = (ERP[dt] || []).filter(ok).map(x => Object.fromEntries(fields.map(f => [f, x[f]])));
       return new Response(JSON.stringify({ data }));
     }
@@ -846,9 +855,132 @@ await rpc('setWaLockMinutes', 15);
   assert.equal(pa.sends.PEHR261309.chatName, 'XPP l Maa Gayatri Power & Pneumatic', 'the row shows ✓ Sent');
   assert.equal(pa.groups[MAA].how, 'remembered');
   await assert.rejects(rpc('sendErpDocToGroup', { no: 'PE-HR-261309', jid: '120363391938907399@g.us' }), /already sent/, 'once only');
+
+  // 🗂️ Mgmt Tasks: tasks from 8447731710 (Hitesh Sir) and 8383076593 (task management) in the management group, checked in ERP.
+  assert.equal(inr(245000), '2,45,000');
+  assert.equal(inr(38114), '38,114');
+  assert.equal(inr(999), '999');
+  assert.equal(ddmmyyyy('2026-11-30'), '30-11-2026');
+  const HITESH = 'नीरज जी, ये material requests आज ही आगे बढ़ाएं:\n' +
+    '1. MREQ-64605 – Super refractory castable (high temp) × 50 – बहुत ज़रूरी। आज PO और delivery date बताएं।\n' +
+    '2. MREQ-64157 – Randa machine double-pulley motor 7.5 kW – PO कब तक?\n' +
+    '3. MREQ-63862 – Digital printer inks (C/M/B/Y) + cleaning solution – PO कब तक?\n' +
+    '4. MREQ-60653 – Bosch grinder GWS 600 / drill GSB 600 armature, field coil, carbon brush + grease – 3 Oct से अधूरा है, इसके PO आप बनाएं।\n' +
+    '5. Dock lift – Gandhi Automation: Gomesh जी से बात करके PO raise करवाएं।\n' +
+    'हर एक का PO नंबर और date आज शाम तक भेजें।\n– Hitesh';
+  const pt = parseMgmtTask(HITESH);
+  assert.deepEqual(pt.map(i => [i.n, i.mrs, i.pos]), [[1, ['MREQ-64605'], []], [2, ['MREQ-64157'], []], [3, ['MREQ-63862'], []], [4, ['MREQ-60653'], []], [5, [], []]],
+    'one line per number; the closing lines are not tasks');
+  assert.deepEqual([pt[4].suppliers, pt[4].words], [['Gandhi Automation', 'Gomesh'], ['dock', 'lift']], 'a line without a number: supplier names and what is wanted');
+  assert.deepEqual(parseMgmtTask('PO-HR0900 aur PO 17124 ka status? MREQ 61698').map(i => [i.mrs, i.pos]), [[['MREQ-61698'], ['PO-HR0900', 'PO-17124']]]);
+  assert.deepEqual(parseMgmtTask('PO raise karo, delivery date batao'), [], 'no number and no list: nothing to look up');
+
+  const ago2 = n => dayKey(Date.now() - n * 86400000);
+  const MR = (name, extra, items) => items.map(it => Object.assign({ name, status: 'Pending', per_ordered: 0, per_received: 0, transaction_date: '2026-11-21',
+    schedule_date: '2026-12-12', docstatus: 1, owner: 'gomesh@xpertpack.in' }, extra, it));
+  ERP['Material Request'] = [].concat(
+    MR('MREQ-64605', { transaction_date: '2026-11-27', schedule_date: '2026-12-10' }, [{ item_name: 'Super Refractory Castable high temp', qty: 50, ordered_qty: 0, received_qty: 0, uom: 'KGS' }]),
+    MR('MREQ-64157', {}, [{ item_name: 'Randa machine double pully motor 7.5KW', qty: 1, ordered_qty: 0, received_qty: 0, uom: 'Nos' }]),
+    MR('MREQ-63862', {}, [{ item_name: 'Digital Printer Ink_black', qty: 24, ordered_qty: 0, received_qty: 0, uom: 'Litre' },
+      { item_name: 'Digital Printer Cleaning Solution', qty: 15, ordered_qty: 0, received_qty: 0, uom: 'Litre' }]),
+    MR('MREQ-60653', { status: 'Partially Ordered', per_ordered: 50, transaction_date: '2026-10-03' }, [
+      { item_name: 'Armature for Bosch Drill gsb 600', qty: 1, ordered_qty: 1, received_qty: 1, uom: 'Nos' },
+      { item_name: 'GWS 600 Carbon Brush', qty: 1, ordered_qty: 0, received_qty: 0, uom: 'Nos' }]),
+    MR('MREQ-61698', { docstatus: 2, status: 'Cancelled' }, [{ item_name: 'pinewood', qty: 800, ordered_qty: 0, received_qty: 0, uom: 'Nos' }]),
+    MR('MREQ-61698-1', { status: 'Ordered', per_ordered: 100 }, [{ item_name: 'pinewood', qty: 800, ordered_qty: 800, received_qty: 0, uom: 'Nos' }]),
+    MR('MREQ-62000', { transaction_date: ago2(20) }, [{ item_name: 'Dock lift hydraulic 2 ton', qty: 1, ordered_qty: 0, received_qty: 0, uom: 'Nos' }]));
+  const PO = (name, extra, lines) => lines.map(l => Object.assign({ name, supplier: 'JMD Enterprises-S002571', transaction_date: '2026-11-30', schedule_date: '2026-12-10',
+    status: 'Draft', docstatus: 0, workflow_state: 'Sent For Approval', per_received: 0, grand_total: 5546 }, extra, l));
+  ERP['Purchase Order'] = [].concat(
+    PO('PO-HR1045', {}, [{ material_request: 'MREQ-64605', item_name: 'Super Refractory Castable high temp', qty: 50 }]),
+    PO('PO-HR1056', { supplier: 'Choudhary and Company-S002256', transaction_date: '2026-12-01', schedule_date: '2026-12-05', grand_total: 38114 },
+      [{ material_request: 'MREQ-64157', item_name: 'Randa machine double pully motor 7.5KW', qty: 1 }]),
+    PO('PO-HR0498', { supplier: 'Gupta Trading Company-S002207', transaction_date: '2026-10-05', schedule_date: '2026-10-09', status: 'Completed', docstatus: 1,
+      workflow_state: 'Approved', per_received: 100, grand_total: 1204.78 }, [{ material_request: 'MREQ-60653', item_name: 'Armature for Bosch Drill gsb 600', qty: 1 }]),
+    PO('PO-HR0900', { supplier: 'Jyoti Timber-Gandhidham-S000169', status: 'To Receive and Bill', docstatus: 1, workflow_state: 'Approved', grand_total: 90000,
+      schedule_date: '2026-11-28' }, [{ material_request: 'MREQ-61698-1', item_name: 'pinewood', qty: 800 }]),
+    PO('PO-HR0700', { docstatus: 2, status: 'Cancelled', workflow_state: 'Cancelled' }, [{ material_request: 'MREQ-63862', item_name: 'Digital Printer Ink_black', qty: 24 }]));
+  ERP['Supplier Quotation'] = [
+    { name: 'SQ-0091', supplier: 'Radhika Inks-S002300', transaction_date: '2026-11-25', status: 'Submitted', docstatus: 1, grand_total: 41000, material_request: 'MREQ-63862' },
+    { name: 'SQ-0095', supplier: 'Gandhi Automations Pvt. Ltd.-S000463', transaction_date: ago2(3), status: 'Submitted', docstatus: 1, grand_total: 245000 }];
+  ERP.Supplier = [{ name: 'Gandhi Automations Pvt. Ltd.-S000463', supplier_name: 'Gandhi Automations Pvt. Ltd.-S000463', disabled: 0 },
+    { name: 'Gandhi Glass Indistries-S001890', supplier_name: 'Gandhi Glass Indistries-S001890', disabled: 0 }];
+
+  let mg = await rpc('getMgmtTasks');
+  assert.deepEqual([mg.groups, mg.sources.map(x => x.tasks.length)], [[], [0, 0]], 'before the group is seen');
+  env.DB.raw.prepare("INSERT INTO chats (jid, name, kind) VALUES ('GMGMT@g.us', 'Neeraj Sharma X Mgmt', 'group')").run();
+  env.DB.raw.prepare("INSERT INTO contacts (jid, name, pn) VALUES ('4242@lid', 'Hermes Tasks', '918383076593')").run();
+  await post(m('GMGMT@g.us', { key: { participant: '9191@lid', cleanedParticipantPn: '918447731710' }, msg: { messageTimestamp: sec - 600, messageBody: HITESH, message: { conversation: HITESH } } }));
+  const hId = 'M' + n;
+  const REM2 = "Neeraj, 'PO-HR0900 pinewood delivery' was due on 28 Nov. When will you close it? https://tools.xpertpack.in/tasks/t/Zx81";
+  await post(m('GMGMT@g.us', { key: { participant: '4242@lid' }, msg: { messageTimestamp: sec - 500, messageBody: REM2, message: { conversation: REM2 } } }));
+  const remId = 'M' + n;
+  await post(m('GMGMT@g.us', { key: { participant: '5151@lid', cleanedParticipantPn: '919812300000' }, msg: { messageTimestamp: sec - 400, messageBody: 'MREQ-64605 noted', message: { conversation: 'MREQ-64605 noted' } } }));
+  await post(m('918383076593@s.whatsapp.net', { msg: { messageTimestamp: sec - 300, messageBody: 'MREQ 61698 ka status batao', message: { conversation: 'MREQ 61698 ka status batao' } } }));
+  const dmId = 'M' + n;
+  await post(m('GMGMT@g.us', { key: { participant: '4242@lid' }, msg: { messageTimestamp: sec - 200, messageBody: 'Good morning', message: { conversation: 'Good morning' } } }));
+  mg = await rpc('getMgmtTasks');
+  assert.deepEqual(mg.groups, ['Neeraj Sharma X Mgmt']);
+  const hit = mg.sources.find(x => x.key === 'hitesh'), tsk = mg.sources.find(x => x.key === 'tasks');
+  assert.deepEqual([hit.phone, hit.tasks.map(t => t.id)], ['8447731710', [hId]], "only 8447731710's message on Hitesh Sir's tab — not other members'");
+  assert.equal(tsk.tasks.length, 3, 'task number: by its LID in the group, and in its direct chat');
+  assert.deepEqual([hit.tasks[0].chatName, hit.tasks[0].checked, hit.tasks[0].result], ['Neeraj Sharma X Mgmt', 0, null]);
+
+  erpCalls.length = 0;
+  const hres = await rpc('checkMgmtTask', hId);
+  assert.ok(erpCalls.length <= 16, 'a bounded number of ERP calls per task: ' + erpCalls.length);
+  assert.deepEqual(hres.items.map(i => i.v), ['wait', 'wait', 'todo', 'todo', 'todo']);
+  assert.equal(hres.items[0].reply, 'MREQ-64605 (Super Refractory Castable high temp, 50 KGS): PO-HR1045 dated 30-11-2026 (JMD Enterprises, ₹5,546), delivery by 10-12-2026 — awaiting approval.');
+  assert.equal(hres.items[0].refs[0].note, 'PO awaiting approval');
+  assert.equal(hres.items[1].reply, 'MREQ-64157 (Randa machine double pully motor 7.5KW, 1 Nos): PO-HR1056 dated 01-12-2026 (Choudhary and Company, ₹38,114), delivery by 05-12-2026 — awaiting approval.');
+  assert.equal(hres.items[2].reply, 'MREQ-63862 (2 items): no PO yet (requested on 21-11-2026); quotation from Radhika Inks received on 25-11-2026. PO by [date].',
+    'a cancelled PO does not count');
+  assert.equal(hres.items[3].reply, 'MREQ-60653 (2 items): 1 of 2 items ordered on PO-HR0498 dated 05-10-2026 (Gupta Trading Company), received; not ordered yet: GWS 600 Carbon Brush. PO by [date].');
+  assert.deepEqual(hres.items[3].refs[0].mr.items.map(i => i.state), ['received', 'none']);
+  assert.equal(hres.items[4].reply, 'Dock lift – Gandhi Automation: no PO from Gandhi Automations Pvt. Ltd. in ERP yet; quotation SQ-0095 of ' + ddmmyyyy(ago2(3)) + ' (₹2,45,000). PO by [date].');
+  assert.deepEqual(hres.items[4].search.suppliers.map(x => [x.hint, x.matches.map(y => y.code)]), [['Gandhi Automation', ['S000463']]], '"Gomesh" is not a supplier');
+  assert.deepEqual(hres.items[4].search.requests.map(x => x.name), ['MREQ-62000'], 'requests with a dock lift item');
+  assert.equal(hres.pos['PO-HR1045'].approval, 'Sent For Approval');
+  mg = await rpc('getMgmtTasks');
+  assert.ok(mg.sources[0].tasks[0].checked && mg.sources[0].tasks[0].result.items.length === 5, 'the answer is kept');
+
+  // The follow-up sheet's remarks show on the POs, and its expected date goes into the reply.
+  env.DB.raw.prepare("INSERT INTO followup_notes (po, mr, supplier, approval, expected, notes, updated) VALUES ('PO-HR0900', 'MREQ-61698-1', 'Jyoti Timber', 'Approved', '05-12-2026', '01-12-2026 11:33 · planning1: dispatch on 03-12-26', 1)").run();
+  const rem = await rpc('checkMgmtTask', remId);
+  assert.deepEqual([rem.items.length, rem.items[0].v, rem.items[0].reply],
+    [1, 'open', 'PO-HR0900 dated 30-11-2026 (Jyoti Timber-Gandhidham, ₹90,000): approved, expected by 05-12-2026.']);
+  assert.equal(rem.pos['PO-HR0900'].followup.notes, '01-12-2026 11:33 · planning1: dispatch on 03-12-26');
+  const dm = await rpc('checkMgmtTask', dmId);
+  assert.equal(dm.items[0].refs[0].mr.name, 'MREQ-61698-1', 'a cancelled request: its amendment is the one that counts');
+  assert.equal(dm.items[0].reply, 'MREQ-61698-1 (pinewood, 800 Nos): ordered on PO-HR0900 dated 30-11-2026 (Jyoti Timber-Gandhidham), expected by 05-12-2026.');
+  assert.equal(dm.items[0].v, 'open');
+  const gm = tsk.tasks.find(t => t.text === 'Good morning');
+  assert.deepEqual((await rpc('checkMgmtTask', gm.id)).items, [], 'nothing to look up');
+  ERP['Material Request'].push(...MR('MREQ-99999', { docstatus: 0, status: 'Draft' }, [{ item_name: 'x', qty: 1, ordered_qty: 0, received_qty: 0, uom: 'Nos' }]));
+  const odd = await checkMgmtTask(env, 'MREQ-99999 and MREQ-12345 please');
+  assert.deepEqual(odd.items[0].refs.map(r => [r.no, r.v, r.note]), [['MREQ-99999', 'todo', 'Still a draft in ERP'], ['MREQ-12345', 'missing', 'Not found in ERP']]);
+  assert.equal(odd.items[0].v, 'missing', 'the worst one colours the line');
+
+  // ✓ Done, reopened; the cron checks new tasks by itself.
+  await rpc('markMgmtTasks', [hId], true);
+  mg = await rpc('getMgmtTasks');
+  assert.ok(mg.sources[0].tasks[0].done && mg.sources[0].tasks[0].doneAt);
+  await rpc('markMgmtTasks', [hId], false);
+  assert.equal((await rpc('getMgmtTasks')).sources[0].tasks[0].done, false);
+  env.DB.raw.prepare('DELETE FROM mgmt_tasks').run();
+  assert.equal(await checkNewMgmtTasks(env), 2, 'two new tasks per cron run');
+  assert.equal(await checkNewMgmtTasks(env), 2);
+  assert.equal(await checkNewMgmtTasks(env), 0, 'all checked');
+  erpDown = 500;
+  await assert.rejects(rpc('checkMgmtTask', hId), /ERP did not answer/);
+  erpDown = 0;
+  assert.ok((await rpc('getMgmtTasks')).sources[0].tasks[0].result.items.length === 5, 'a failed re-check keeps the last answer');
+
   globalThis.fetch = baseFetch;
   delete env.ERP_API_TOKEN;
   assert.match((await rpc('getPaymentAdvices', 30)).error, /ERP_API_TOKEN/, 'without the key the tab says how to connect ERP');
+  await assert.rejects(rpc('checkMgmtTask', hId), /ERP is not connected yet/);
+  assert.equal((await rpc('getMgmtTasks')).erp.connected, false);
 }
 
 // speed: 30k messages over 260 chats, then one inbox load

@@ -1202,9 +1202,11 @@ function erpToken(env) { return String(env.ERP_API_TOKEN || '').trim(); }
 // Letters and digits only, upper case: "PRET262700031" and "PRET-2627-00031" are the same document.
 export function docKey(s) { return String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); }
 
-async function erpList(env, t, filters, limit) {
+// order: needed when child-table fields are asked for — ERP's default "modified desc" is then ambiguous.
+async function erpList(env, t, filters, limit, order) {
   const u = ERP_BASE + '/api/resource/' + encodeURIComponent(t.dt) + '?fields=' + encodeURIComponent(JSON.stringify(t.fields)) +
-    '&filters=' + encodeURIComponent(JSON.stringify(filters)) + '&limit_page_length=' + limit;
+    '&filters=' + encodeURIComponent(JSON.stringify(filters)) + '&limit_page_length=' + limit +
+    (order ? '&order_by=' + encodeURIComponent(order) : '');
   const res = await fetch(u, { headers: { Authorization: 'token ' + erpToken(env), Accept: 'application/json' } });
   if (res.status === 401 || res.status === 403) { const e = new Error(ERP_REFUSED); e.refused = true; throw e; }
   if (!res.ok) throw new Error('ERP did not answer (HTTP ' + res.status + '). Please try again in a minute.');
@@ -1523,6 +1525,352 @@ export async function getPaymentAdvices(env, days, fresh) {
 }
 
 // ===================================================================
+// 🗂️ Mgmt Tasks — tasks from the two task numbers, checked against ERP
+// ===================================================================
+// Two numbers post tasks in the management group ("Neeraj Sharma X Mgmt"): 8447731710 brings Hitesh Sir's
+// special tasks, 8383076593 runs the task management. Every message either sends there (or in a direct chat)
+// is a task card on the 🗂️ Mgmt Tasks page, one sub-tab per number. The material requests (MREQ-…) and
+// purchase orders (PO-…) a task names — and, on a line without a number, the supplier or item it names — are
+// looked up in ERP: the request's items, its purchase orders (approved, or still awaiting approval), quotations,
+// and the follow-up sheet's remarks on those orders. From that a reply is drafted, for Neeraj to check and send.
+// New tasks are checked by the 10-minute cron, so the answer is usually ready before the page is opened.
+export const MGMT_SOURCES = [
+  { key: 'hitesh', phone: '8447731710', label: 'Hitesh Sir — special tasks', hello: 'Hitesh Sir, here is the status:' },
+  { key: 'tasks', phone: '8383076593', label: 'Task management', hello: 'Status update:' }
+];
+const MGMT_GROUP_RE = /neeraj\s*sharma\s*x\s*mgmt/i;
+const MGMT_DONE_DAYS = 7;                 // finished tasks stay on the page (under "Done") this long
+const MGMT_CHECK_MS = 30 * 60000;         // an open task's ERP answer is asked again after this long
+const MGMT_CRON_PER_RUN = 2;              // new tasks checked per 10-minute cron run
+const MGMT_LOOKUPS = 3;                   // supplier names / item searches per message
+const MR_RE = /\bMREQ[\s-]*(\d{4,6}(?:-\d{1,2})?)(?!\d)/gi;
+const PO_RE = /\bPO[\s-]*((?:[A-Z]{1,3}-?)?\d{4,6}(?:-\d{1,2})?|[A-Z]{1,3}-?\d{3}(?:-\d{1,2})?)(?!\d)/gi;
+const HINT_STOP = new Set(['po', 'pos', 'mreq', 'mr', 'sir', 'ji', 'please', 'pls', 'urgent', 'today', 'asap', 'status', 'date', 'delivery',
+  'order', 'raise', 'approval', 'kindly', 'team', 'update', 'material', 'request', 'with', 'from', 'and', 'the', 'for', 'send', 'done']);
+const MG_MR = { dt: 'Material Request', fields: ['name', 'status', 'per_ordered', 'per_received', 'transaction_date', 'schedule_date', 'docstatus', 'owner',
+  '`tabMaterial Request Item`.item_name', '`tabMaterial Request Item`.qty', '`tabMaterial Request Item`.ordered_qty',
+  '`tabMaterial Request Item`.received_qty', '`tabMaterial Request Item`.uom'] };
+const MG_PO = { dt: 'Purchase Order', fields: ['name', 'supplier', 'transaction_date', 'schedule_date', 'status', 'docstatus', 'workflow_state',
+  'per_received', 'grand_total', '`tabPurchase Order Item`.material_request', '`tabPurchase Order Item`.item_name', '`tabPurchase Order Item`.qty'] };
+const MG_PO_HEAD = { dt: 'Purchase Order', fields: ['name', 'supplier', 'transaction_date', 'schedule_date', 'status', 'docstatus', 'workflow_state',
+  'per_received', 'grand_total'] };
+const MG_SQ = { dt: 'Supplier Quotation', fields: ['name', 'supplier', 'transaction_date', 'status', 'docstatus', 'grand_total',
+  '`tabSupplier Quotation Item`.material_request'] };
+const MG_SQ_HEAD = { dt: 'Supplier Quotation', fields: ['name', 'supplier', 'transaction_date', 'status', 'docstatus', 'grand_total'] };
+const MG_SUP = { dt: 'Supplier', fields: ['name', 'supplier_name'] };
+const MG_RANK = { missing: 5, todo: 4, wait: 3, check: 2, open: 1, done: 0 };   // the worst one colours a line
+
+export function ddmmyyyy(d) { const m = String(d || '').match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? m[3] + '-' + m[2] + '-' + m[1] : String(d || ''); }
+export function inr(n) {
+  const s = String(Math.round(Math.abs(Number(n) || 0))), head = s.slice(0, -3);
+  return (Number(n) < 0 ? '-' : '') + (head ? head.replace(/\B(?=(\d{2})+(?!\d))/g, ',') + ',' : '') + s.slice(-3);
+}
+function qtyText(n) { return String(Math.round((Number(n) || 0) * 1000) / 1000); }
+function refsIn(s) {
+  const mrs = [], pos = [];
+  for (const m of String(s || '').matchAll(MR_RE)) { const v = 'MREQ-' + m[1]; if (mrs.indexOf(v) === -1) mrs.push(v); }
+  for (const m of String(s || '').matchAll(PO_RE)) { const v = 'PO-' + m[1].toUpperCase(); if (pos.indexOf(v) === -1) pos.push(v); }
+  return { mrs, pos };
+}
+// A line without a number: "Dock lift – Gandhi Automation: Gomesh जी से बात करके PO raise करवाएं" →
+// suppliers ["Gandhi Automation", "Gomesh"] (names in capitals), words ["dock", "lift"] (what is wanted, before the first dash).
+function hintsIn(s) {
+  const segs = String(s || '').split(/\s[–—-]\s|[:(),।|]/).map(x => x.trim()).filter(Boolean);
+  const suppliers = [];
+  segs.forEach(seg => (seg.match(/\b[A-Z][A-Za-z&.]+(?:\s+[A-Z][A-Za-z&.]+)+/g) || []).forEach(r => {
+    if (!r.split(/\s+/).every(w => HINT_STOP.has(w.toLowerCase())) && suppliers.indexOf(r) === -1) suppliers.push(r);
+  }));
+  segs.slice(1).forEach(seg => (seg.match(/\b[A-Z][a-z]{4,}\b/g) || []).forEach(w => {
+    if (!HINT_STOP.has(w.toLowerCase()) && !suppliers.some(x => x.split(/\s+/).indexOf(w) !== -1)) suppliers.push(w);
+  }));
+  const used = new Set(suppliers.join(' ').toLowerCase().split(/\s+/));
+  const words = ((segs[0] || '').toLowerCase().match(/[a-z]{3,}/g) || []).filter(w => !HINT_STOP.has(w) && !used.has(w)).slice(0, 4);
+  return { suppliers: suppliers.slice(0, MGMT_LOOKUPS), words };
+}
+// The English part of a line, for the reply: "Dock lift – Gandhi Automation: Gomesh जी से…" → "Dock lift – Gandhi Automation".
+function lineLabel(s) {
+  const t = String(s || '').split(/[:।]/)[0].split(/[ऀ-ॿ]/)[0];
+  return t.replace(/[\s–—\-:,.]+$/, '').trim().slice(0, 90) || String(s || '').slice(0, 60);
+}
+
+// The task's lines to look up. A numbered list ("1. …", "2) …") gives one line per number; otherwise bullets, else
+// every line that names an MREQ or PO number. A message that names no number and has no list has nothing to look up.
+export function parseMgmtTask(text) {
+  const raw = String(text || '').replace(/\r/g, '');
+  const lines = raw.split('\n').map(l => l.replace(/\s+/g, ' ').trim());
+  let items = [];
+  lines.forEach(l => { const m = l.match(/^(\d{1,2})\s*[.)]\s*(\S.*)$/); if (m) items.push({ n: Number(m[1]), text: m[2] }); });
+  if (!items.length) {
+    const bullets = lines.filter(l => /^[•*▪◦-]\s+\S/.test(l)).map(l => l.replace(/^[•*▪◦-]\s+/, ''));
+    items = (bullets.length ? bullets : lines.filter(l => { const r = refsIn(l); return r.mrs.length || r.pos.length; }))
+      .map((t, i) => ({ n: i + 1, text: t }));
+  }
+  return items.map(it => {
+    const r = refsIn(it.text);
+    const h = r.mrs.length || r.pos.length ? { suppliers: [], words: [] } : hintsIn(it.text);
+    return Object.assign(it, r, h);
+  });
+}
+
+function mgPo(d) {
+  return { name: String(d.name), supplier: d.supplier || '', supplierName: plainSupplier(d.supplier), date: d.transaction_date || '',
+           need: d.schedule_date || '', status: d.status || '', docstatus: Number(d.docstatus) || 0,
+           approval: d.workflow_state || ['Draft', 'Approved', 'Cancelled'][Number(d.docstatus) || 0], received: Number(d.per_received) || 0,
+           amount: Number(d.grand_total) || 0, lines: [] };
+}
+function groupPos(rows, into) {
+  rows.forEach(d => {
+    const p = into[d.name] || (into[d.name] = mgPo(d));
+    if (d.item_name) p.lines.push({ mr: d.material_request || '', item: d.item_name, qty: Number(d.qty) || 0 });
+  });
+  return into;
+}
+function poShort(p, amount) { return p.name + ' dated ' + ddmmyyyy(p.date) + ' (' + p.supplierName + (amount ? ', ₹' + inr(p.amount) : '') + ')'; }
+function poWhen(p) {
+  if (p.received >= 100 || /^(Completed|Closed)$/i.test(p.status)) return 'received';
+  if (p.followup && p.followup.expected) return 'expected by ' + p.followup.expected;
+  return p.need ? 'delivery by ' + ddmmyyyy(p.need) : '';
+}
+function poVerdict(p) {
+  if (p.docstatus === 0) return 'wait';
+  if (p.docstatus === 2) return 'check';
+  return poWhen(p) === 'received' ? 'done' : 'open';
+}
+const listText = a => a.length <= 1 ? a.join('') : a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1];
+
+// One material request: which of its items are ordered (on approved POs), awaiting approval (only on a draft PO) or not ordered.
+function mrResult(no, mr, pos, quotes) {
+  if (!mr) return { type: 'MR', no, found: false, v: 'missing', note: 'Not found in ERP', reply: no + ': not found in ERP — please check the number.' };
+  const mine = Object.values(pos).filter(p => p.lines.some(l => l.mr === mr.name));
+  const items = mr.items.map(it => {
+    const on = mine.filter(p => p.lines.some(l => l.mr === mr.name && l.item === it.item));
+    const ordered = it.qty > 0 && it.ordered >= it.qty;
+    return Object.assign({}, it, { state: it.qty > 0 && it.received >= it.qty ? 'received' : ordered ? 'ordered'
+      : on.some(p => p.docstatus === 0) ? 'awaiting' : 'none', pos: on.map(p => p.name) });
+  });
+  const desc = items.length === 1 ? items[0].item + ', ' + qtyText(items[0].qty) + ' ' + items[0].uom : items.length + ' items';
+  const head = mr.name + ' (' + desc + '): ';
+  const base = { type: 'MR', no, found: true, mr: Object.assign({}, mr, { items }), pos: mine.map(p => p.name),
+                 quotes: quotes.filter(q => q.mrs.indexOf(mr.name) !== -1) };
+  if (!items.length) return Object.assign(base, { v: 'check', note: 'No items in ERP', reply: mr.name + ': ERP shows no items on this request. [check]' });
+  if (mr.docstatus === 2) return Object.assign(base, { v: 'check', note: 'Cancelled in ERP', reply: head + 'this request is cancelled in ERP.' });
+  if (mr.docstatus === 0) return Object.assign(base, { v: 'todo', note: 'Still a draft in ERP', reply: head + 'the request is still a draft in ERP; it has to be submitted before a PO.' });
+  if (/^(Stopped|Cancelled)$/i.test(mr.status)) return Object.assign(base, { v: 'check', note: mr.status + ' in ERP', reply: head + 'this request is ' + mr.status.toLowerCase() + ' in ERP.' });
+  const approved = mine.filter(p => p.docstatus === 1), drafts = mine.filter(p => p.docstatus === 0);
+  const notOrdered = items.filter(i => i.state === 'none'), awaiting = items.filter(i => i.state === 'awaiting');
+  const done = items.filter(i => i.state === 'ordered' || i.state === 'received');
+  const quoteText = base.quotes.length ? '; quotation from ' + listText([...new Set(base.quotes.map(q => q.supplierName))]) +
+    ' received on ' + ddmmyyyy(base.quotes[base.quotes.length - 1].date) : '';
+  const approvedText = approved.map(p => poShort(p) + (poWhen(p) ? ', ' + poWhen(p) : '')).join('; ') || 'a PO in ERP';
+  const draftText = drafts.map(p => poShort(p, true) + (p.need ? ', delivery by ' + ddmmyyyy(p.need) : '')).join('; ');
+  if (!notOrdered.length && !awaiting.length) {
+    const all = items.every(i => i.state === 'received');
+    return Object.assign(base, { v: all ? 'done' : 'open', note: all ? 'Material received' : 'PO approved — material pending',
+      reply: head + (all ? 'material received (' + approvedText + ').' : 'ordered on ' + approvedText + '.') });
+  }
+  if (!notOrdered.length) {
+    return Object.assign(base, { v: 'wait', note: 'PO awaiting approval',
+      reply: head + (done.length ? done.length + ' of ' + items.length + ' items ordered on ' + approvedText + '; the rest are on ' : '') +
+        draftText + ' — awaiting approval.' });
+  }
+  const parts = [];
+  if (done.length) parts.push((items.length > 1 ? done.length + ' of ' + items.length + ' items ordered on ' : 'ordered on ') + approvedText);
+  if (awaiting.length) parts.push(listText(awaiting.map(i => i.item)) + ' on ' + draftText + ', awaiting approval');
+  const none = notOrdered.length === items.length ? 'no PO yet (requested on ' + ddmmyyyy(mr.date) + ')'
+    : 'not ordered yet: ' + listText(notOrdered.map(i => i.item));
+  return Object.assign(base, { v: 'todo', note: done.length || awaiting.length ? 'Partly ordered' : 'No PO yet',
+    reply: head + parts.concat([none + quoteText]).join('; ') + '. PO by [date].' });
+}
+function poResult(no, p) {
+  if (!p) return { type: 'PO', no, found: false, v: 'missing', note: 'Not found in ERP', reply: no + ': not found in ERP — please check the number.' };
+  const v = poVerdict(p);
+  const note = v === 'wait' ? (p.approval || 'Draft') + ' — awaiting approval' : v === 'check' ? 'Cancelled in ERP' : v === 'done' ? 'Material received' : 'Approved — material pending';
+  const when = poWhen(p);
+  return { type: 'PO', no, found: true, po: p.name, v, note,
+    reply: poShort(p, true) + ': ' + (v === 'wait' ? 'awaiting approval' + (p.need ? ', delivery by ' + ddmmyyyy(p.need) : '')
+      : v === 'check' ? 'cancelled in ERP' : v === 'done' ? 'material received' : 'approved' + (when ? ', ' + when : '')) + '.' };
+}
+
+// Look the task's lines up in ERP. Returns { checked, items: [{ n, text, v, refs, search, reply }] }.
+export async function checkMgmtTask(env, text) {
+  if (!erpToken(env)) throw new Error(ERP_NOT_SET);
+  const items = parseMgmtTask(text);
+  const out = { checked: Date.now(), items: [] };
+  if (!items.length) return out;
+  const since = dayKey(Date.now() - 180 * DAY);
+  // 1. The material requests and their items. A number that is missing or cancelled is searched again with its
+  //    amendment suffix: "MREQ-61698" written for "MREQ-61698-1".
+  const askedMr = [...new Set(items.flatMap(i => i.mrs))].slice(0, 20);
+  const mrRows = askedMr.length ? await erpList(env, MG_MR, [['name', 'in', askedMr]], 500, '`tabMaterial Request`.name asc') : [];
+  for (const no of askedMr.filter(x => !mrRows.some(r => r.name === x && Number(r.docstatus) !== 2)).slice(0, 4)) {   // missing, or cancelled
+    (await erpList(env, MG_MR, [['name', 'like', no + '-%']], 200, '`tabMaterial Request`.name asc')).forEach(r => mrRows.push(r));
+  }
+  const mrs = {};
+  mrRows.forEach(d => {
+    const m = mrs[d.name] || (mrs[d.name] = { name: d.name, status: d.status || '', date: d.transaction_date || '', need: d.schedule_date || '',
+      docstatus: Number(d.docstatus) || 0, owner: String(d.owner || '').split('@')[0], ordered: Number(d.per_ordered) || 0, items: [] });
+    if (d.item_name) m.items.push({ item: d.item_name, qty: Number(d.qty) || 0, ordered: Number(d.ordered_qty) || 0, received: Number(d.received_qty) || 0, uom: d.uom || '' });
+  });
+  // The request a number means: itself, unless it is cancelled and an amendment ("-1", "-2") is not.
+  const mrOf = no => {
+    const amended = Object.values(mrs).filter(m => m.name.indexOf(no + '-') === 0 && m.docstatus !== 2).sort((a, b) => a.name.localeCompare(b.name, 'en', { numeric: true }));
+    return mrs[no] && (mrs[no].docstatus !== 2 || !amended.length) ? mrs[no] : amended.pop() || null;
+  };
+  // 2. Purchase orders for those requests (drafts too: those are the ones awaiting approval), and the ones named.
+  const pos = {};
+  const mrNames = Object.keys(mrs);
+  if (mrNames.length) groupPos(await erpList(env, MG_PO, [['Purchase Order Item', 'material_request', 'in', mrNames], ['docstatus', '!=', 2]], 500, '`tabPurchase Order`.name asc'), pos);
+  const askedPo = [...new Set(items.flatMap(i => i.pos))].slice(0, 20);
+  if (askedPo.length) groupPos(await erpList(env, MG_PO, [['name', 'in', askedPo]], 500, '`tabPurchase Order`.name asc'), pos);
+  for (const no of askedPo.filter(x => !pos[x]).slice(0, 4)) {
+    groupPos(await erpList(env, MG_PO, [['name', 'like', no + '-%']], 200, '`tabPurchase Order`.name asc'), pos);
+  }
+  const poOf = no => pos[no] || Object.values(pos).filter(p => p.name.indexOf(no + '-') === 0 && p.docstatus !== 2).pop() || null;
+  // 3. Quotations for requests that still have items without a purchase order.
+  const quotes = [];
+  const needQuote = mrNames.filter(n => mrs[n].items.some(i => i.ordered < i.qty));
+  if (needQuote.length) {
+    const qs = {};
+    (await erpList(env, MG_SQ, [['Supplier Quotation Item', 'material_request', 'in', needQuote], ['docstatus', '!=', 2]], 200, '`tabSupplier Quotation`.name asc')).forEach(d => {
+      const q = qs[d.name] || (qs[d.name] = { name: d.name, supplier: d.supplier, supplierName: plainSupplier(d.supplier), date: d.transaction_date || '',
+        status: d.status || '', amount: Number(d.grand_total) || 0, mrs: [] });
+      if (d.material_request && q.mrs.indexOf(d.material_request) === -1) q.mrs.push(d.material_request);
+    });
+    quotes.push(...Object.values(qs));
+  }
+  // 4. Lines without a number: the supplier they name (its orders and quotations of the last 6 months),
+  //    and requests of the last 6 months with an item called what the line asks for.
+  let lookups = 0;
+  const searches = {};
+  for (const it of items) {
+    if (it.mrs.length || it.pos.length) continue;
+    const s = { suppliers: [], requests: [] };
+    for (const hint of it.suppliers) {
+      if (lookups >= MGMT_LOOKUPS * 2) break;
+      lookups++;
+      const found = await erpList(env, MG_SUP, [['supplier_name', 'like', '%' + hint.split(/\s+/).join('%') + '%'], ['disabled', '=', 0]], 6);
+      if (!found.length || found.length > 5) continue;           // nothing, or too common a word to mean one supplier
+      const names = found.map(f => f.name);
+      lookups++;
+      const sp = groupPos(await erpList(env, MG_PO_HEAD, [['supplier', 'in', names], ['transaction_date', '>=', since], ['docstatus', '!=', 2]], 20, 'transaction_date desc'), {});
+      const sq = await erpList(env, MG_SQ_HEAD, [['supplier', 'in', names], ['transaction_date', '>=', since], ['docstatus', '!=', 2]], 10, 'transaction_date desc');
+      Object.assign(pos, sp);
+      s.suppliers.push({ hint, matches: found.map(f => ({ name: f.name, supplierName: plainSupplier(f.supplier_name || f.name), code: supplierCode(f.name) })),
+        pos: Object.keys(sp), quotes: sq.map(q => ({ name: q.name, supplierName: plainSupplier(q.supplier), date: q.transaction_date || '', amount: Number(q.grand_total) || 0, status: q.status || '' })) });
+    }
+    if (it.words.length && lookups < MGMT_LOOKUPS * 3) {
+      lookups++;
+      const rows = await erpList(env, MG_MR, [['Material Request Item', 'item_name', 'like', '%' + it.words.join('%') + '%'], ['docstatus', '=', 1],
+        ['transaction_date', '>=', since]], 50, '`tabMaterial Request`.transaction_date desc');
+      const seen = {};
+      rows.forEach(d => {
+        const m = seen[d.name] || (seen[d.name] = { name: d.name, status: d.status || '', date: d.transaction_date || '', ordered: Number(d.per_ordered) || 0, items: [] });
+        m.items.push({ item: d.item_name, qty: Number(d.qty) || 0, uom: d.uom || '' });
+      });
+      s.requests = Object.values(seen).slice(0, 5);
+    }
+    searches[it.n + ':' + it.text] = s;
+  }
+  // 5. The follow-up sheet's remarks on every purchase order found.
+  const poNames = Object.keys(pos);
+  if (poNames.length) {
+    (await env.DB.prepare('SELECT po, approval, expected, notes, updated FROM followup_notes WHERE po IN (SELECT value FROM json_each(?))')
+      .bind(JSON.stringify(poNames)).all()).results.forEach(n => { if (pos[n.po]) pos[n.po].followup = { expected: n.expected || '', notes: n.notes || '', updated: n.updated || 0 }; });
+  }
+  out.items = items.map(it => {
+    const refs = it.mrs.map(no => mrResult(no, mrOf(no), pos, quotes)).concat(it.pos.map(no => poResult(no, poOf(no))));
+    const r = { n: it.n, text: it.text, refs, search: null, v: 'check', reply: '' };
+    if (refs.length) {
+      r.v = refs.reduce((w, x) => MG_RANK[x.v] > MG_RANK[w] ? x.v : w, 'done');
+      r.reply = refs.map(x => x.reply).join(' ');
+      return r;
+    }
+    const s = searches[it.n + ':' + it.text] || { suppliers: [], requests: [] };
+    r.search = Object.assign({ words: it.words, hints: it.suppliers }, s);
+    const label = lineLabel(it.text);
+    const sup = s.suppliers.find(x => x.matches.length === 1) || s.suppliers[0];
+    const latest = sup && sup.pos.length ? pos[sup.pos[0]] : null;
+    if (latest) {
+      r.v = poVerdict(latest);
+      r.reply = label + ': ' + poShort(latest, true) + ' — ' + (latest.docstatus === 0 ? 'awaiting approval' : poWhen(latest) || 'approved') + '. [check that this is the right order]';
+    } else if (sup) {
+      const q = sup.quotes[0];
+      r.v = 'todo';
+      r.reply = label + ': no PO from ' + sup.matches[0].supplierName + ' in ERP yet' + (q ? '; quotation ' + q.name + ' of ' + ddmmyyyy(q.date) + ' (₹' + inr(q.amount) + ')' : '') + '. PO by [date].';
+    } else if (s.requests.length) {
+      const m = s.requests[0];
+      r.v = m.ordered >= 100 ? 'open' : 'todo';
+      r.reply = label + ': ' + m.name + ' of ' + ddmmyyyy(m.date) + ' (' + m.status + '). [check]';
+    } else {
+      r.reply = label + ': [update]';
+    }
+    return r;
+  });
+  out.pos = pos;
+  return out;
+}
+
+async function mgmtGroups(env) {
+  return (await env.DB.prepare("SELECT jid, name FROM chats WHERE kind = 'group' AND name IS NOT NULL").all()).results
+    .filter(g => MGMT_GROUP_RE.test(g.name));
+}
+// The page: every message from the two numbers in the management group (or a direct chat), newest first,
+// with ERP's last answer. Done tasks stay for MGMT_DONE_DAYS.
+export async function getMgmtTasks(env) {
+  const groups = await mgmtGroups(env);
+  const chats = groups.map(g => g.jid).concat(MGMT_SOURCES.map(s => '91' + s.phone + '@s.whatsapp.net'));
+  const rows = (await env.DB.prepare('SELECT m.id, m.t, m.chat, m.sender, m.sender_phone, m.type, m.text, k.done_at, k.checked, k.result ' +
+    'FROM messages m LEFT JOIN mgmt_tasks k ON k.msg_id = m.id WHERE m.chat IN (SELECT value FROM json_each(?)) AND m.from_me = 0 ' +
+    'ORDER BY m.t DESC LIMIT 2000').bind(JSON.stringify(chats)).all()).results;
+  // A sender known only by its LID: the contact list knows its phone number.
+  const lids = [...new Set(rows.filter(r => !r.sender_phone && /@lid$/.test(r.sender || '')).map(r => bare(r.sender)))];
+  const pns = {};
+  if (lids.length) {
+    (await env.DB.prepare('SELECT jid, pn FROM contacts WHERE pn IS NOT NULL AND jid IN (SELECT value FROM json_each(?))').bind(JSON.stringify(lids)).all())
+      .results.forEach(c => { pns[c.jid] = String(c.pn).replace(/\D/g, ''); });
+  }
+  const names = {};
+  groups.forEach(g => { names[g.jid] = g.name; });
+  const keep = Date.now() - MGMT_DONE_DAYS * DAY;
+  const out = { groups: groups.map(g => g.name), erp: { connected: !!erpToken(env), base: ERP_BASE }, checkMs: MGMT_CHECK_MS,
+                sources: MGMT_SOURCES.map(s => ({ key: s.key, phone: s.phone, label: s.label, hello: s.hello, tasks: [] })) };
+  for (const r of rows) {
+    const phone = (String(r.sender_phone || '').replace(/\D/g, '') || digits(r.sender) || pns[bare(r.sender)] || '').slice(-10);
+    const src = out.sources.find(s => s.phone === phone);
+    if (!src || !String(r.text || '').trim() || (r.done_at && r.done_at < keep)) continue;
+    let result = null;
+    try { result = r.result ? JSON.parse(r.result) : null; } catch (e) { result = null; }
+    src.tasks.push({ id: r.id, t: r.t, chat: r.chat, chatName: names[r.chat] || prettyJid(r.chat), text: String(r.text).slice(0, 4000),
+      done: !!r.done_at, doneAt: r.done_at || 0, checked: r.checked || 0, result });
+  }
+  return out;
+}
+
+async function runMgmtCheck(env, id) {
+  const m = await env.DB.prepare('SELECT id, text FROM messages WHERE id = ?').bind(String(id || '')).first();
+  if (!m) throw new Error('This message is no longer on the dashboard — please refresh the page.');
+  const result = await checkMgmtTask(env, m.text);
+  await env.DB.prepare('INSERT INTO mgmt_tasks (msg_id, checked, result) VALUES (?, ?, ?) ' +
+    'ON CONFLICT(msg_id) DO UPDATE SET checked = excluded.checked, result = excluded.result').bind(m.id, result.checked, JSON.stringify(result)).run();
+  return result;
+}
+async function markMgmtTasks(env, ids, done) {
+  const list = (Array.isArray(ids) ? ids : [ids]).map(String).filter(Boolean).slice(0, 200);
+  if (!list.length) return 0;
+  await env.DB.batch(list.map(id => env.DB.prepare('INSERT INTO mgmt_tasks (msg_id, done_at) VALUES (?, ?) ' +
+    'ON CONFLICT(msg_id) DO UPDATE SET done_at = excluded.done_at').bind(id, done ? Date.now() : null)));
+  return list.length;
+}
+// Cron: new tasks get their ERP answer before anyone opens the page.
+export async function checkNewMgmtTasks(env) {
+  if (!erpToken(env)) return 0;
+  const d = await getMgmtTasks(env);
+  const fresh = d.sources.flatMap(s => s.tasks).filter(t => !t.done && !t.checked).slice(0, MGMT_CRON_PER_RUN);
+  for (const t of fresh) { try { await runMgmtCheck(env, t.id); } catch (e) { /* asked again on the next run */ } }
+  return fresh.length;
+}
+
+// ===================================================================
 // Report for the directors — what came in, what was handled, how fast
 // ===================================================================
 function kindOf(reasons) {
@@ -1810,6 +2158,9 @@ const RPC = {
   getDocSendInfo: (env, a) => docSendInfo(env, a[0], a[1]),
   sendErpDocToGroup: (env, a) => sendErpDoc(env, a[0]),
   getPaymentAdvices: (env, a) => getPaymentAdvices(env, a[0], a[1]),
+  getMgmtTasks: (env) => getMgmtTasks(env),
+  checkMgmtTask: (env, a) => runMgmtCheck(env, a[0]),
+  markMgmtTasks: (env, a) => markMgmtTasks(env, a[0], a[1] !== false),
   getClaudeRequests: (env) => getRequests(env),
   addClaudeRequest: (env, a) => addRequest(env, a[0], a[1]),
   cancelClaudeRequest: (env, a) => cancelRequest(env, a[0]),
@@ -2198,8 +2549,8 @@ export function makeWorker(inboxHtml, userScript, coreScript) {
       else if (cron === '0 21 * * *') {
         const cut = Date.now() - KEEP_DAYS * DAY;
         // Only the everyday chatter goes. Every message that was ever on a list (Zaroori, Task List,
-        // Owners) stays, with its flag, for good — that is the record the directors' report is built on.
-        await env.DB.prepare('DELETE FROM messages WHERE received_at < ? AND id NOT IN (SELECT msg_id FROM flags)').bind(cut).run();
+        // Owners, Mgmt Tasks) stays, with its flag, for good — that is the record the directors' report is built on.
+        await env.DB.prepare('DELETE FROM messages WHERE received_at < ? AND id NOT IN (SELECT msg_id FROM flags) AND id NOT IN (SELECT msg_id FROM mgmt_tasks)').bind(cut).run();
         await env.DB.batch([env.DB.prepare('DELETE FROM sessions WHERE last_active < ?').bind(Date.now() - DAY),
           env.DB.prepare('DELETE FROM challenges WHERE exp < ?').bind(Date.now()),
           env.DB.prepare('DELETE FROM trash WHERE deleted_at < ?').bind(Date.now() - 30 * DAY)]);
@@ -2208,6 +2559,7 @@ export function makeWorker(inboxHtml, userScript, coreScript) {
         await syncNames(env, false);
       } else if (cron === '*/10 * * * *') {
         await outboxFallback(env);
+        try { await checkNewMgmtTasks(env); } catch (e) { /* ERP down: the next run tries again */ }
       }
     }
   };

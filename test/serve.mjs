@@ -26,12 +26,41 @@ const ERP = {
   Communication: [{ sent_or_received: 'Sent', reference_doctype: 'Payment Entry', reference_name: 'PE-HR-261309', communication_date: ago(1) + ' 13:05:36.2' },
     { sent_or_received: 'Sent', reference_doctype: 'Payment Entry', reference_name: 'PE-HR-261298', communication_date: ago(3) + ' 11:40:01.0' },
     { sent_or_received: 'Sent', reference_doctype: 'Purchase Invoice', reference_name: 'PRET-HR-26270073', communication_date: ago(0) + ' 18:13:47.7' }] };
+// 🗂️ Mgmt Tasks: material requests, POs (one row per item, as ERP returns them with child fields), quotations, suppliers.
+const MRr = (name, extra, items) => items.map(it => Object.assign({ name, status: 'Pending', per_ordered: 0, per_received: 0, transaction_date: '2026-11-21',
+  schedule_date: '2026-12-12', docstatus: 1, owner: 'gomesh@xpertpack.in', ordered_qty: 0, received_qty: 0 }, extra, it));
+ERP['Material Request'] = [].concat(
+  MRr('MREQ-64605', { transaction_date: '2026-11-27', schedule_date: '2026-12-10' }, [{ item_name: 'Super Refractory Castable high temp', qty: 50, uom: 'KGS' }]),
+  MRr('MREQ-64157', { transaction_date: '2026-11-24', schedule_date: '2026-12-05' }, [{ item_name: 'Randa machine double pully motor 7.5KW', qty: 1, uom: 'Nos' }]),
+  MRr('MREQ-63862', {}, [['Digital Printer water base pigment Ink_black', 24, 'Litre'], ['Digital Printer water base pigment Ink_cyne', 8, 'Litre'],
+    ['Digital Printer water base pigment Ink_majenta', 15, 'Litre'], ['Digital Printer water base pigment Ink_yellow', 15, 'Litre'],
+    ['Digital printer filter and jointer', 10, 'Nos'], ['Digital Printer Sponge Pad', 5, 'Nos'], ['DIgital Printer Cleaning Solution', 15, 'Litre']]
+    .map(([item_name, qty, uom]) => ({ item_name, qty, uom }))),
+  MRr('MREQ-60653', { status: 'Partially Ordered', per_ordered: 33.3, transaction_date: '2026-10-03', schedule_date: '2026-10-09' }, [
+    { item_name: 'Armature for Bosch Drill gsb 600', qty: 1, ordered_qty: 1, received_qty: 1, uom: 'Nos' }, { item_name: 'GWS 600 Field Coil', qty: 1, uom: 'Nos' },
+    { item_name: 'GWS 600 Carbon Brush', qty: 1, uom: 'Nos' }, { item_name: 'Armature GWS 600', qty: 1, uom: 'Nos' }, { item_name: 'Grease general purpose EP2', qty: 1, uom: 'KGS' },
+    { item_name: 'Field coil for Bosch Drill gsb 600', qty: 1, ordered_qty: 1, received_qty: 1, uom: 'Nos' }]),
+  MRr('MREQ-60029', { status: 'Ordered', per_ordered: 100, transaction_date: '2026-09-20' }, [{ item_name: 'Servo drive 2 kW', qty: 1, ordered_qty: 1, uom: 'Nos' }]));
+const POr = (name, extra, lines) => lines.map(l => Object.assign({ name, supplier: 'JMD Enterprises-S002571', transaction_date: '2026-11-30', schedule_date: '2026-12-10',
+  status: 'Draft', docstatus: 0, workflow_state: 'Sent For Approval', per_received: 0, grand_total: 5546 }, extra, l));
+ERP['Purchase Order'] = [].concat(
+  POr('PO-HR1045', {}, [{ material_request: 'MREQ-64605', item_name: 'Super Refractory Castable high temp', qty: 50 }]),
+  POr('PO-HR1056', { supplier: 'Choudhary and Company-S002256', transaction_date: '2026-12-01', schedule_date: '2026-12-05', grand_total: 38114 },
+    [{ material_request: 'MREQ-64157', item_name: 'Randa machine double pully motor 7.5KW', qty: 1 }]),
+  POr('PO-HR0498', { supplier: 'Gupta Trading Company-S002207', transaction_date: '2026-10-05', schedule_date: '2026-10-09', status: 'Completed', docstatus: 1,
+    workflow_state: 'Approved', per_received: 100, grand_total: 1204.78 }, [{ material_request: 'MREQ-60653', item_name: 'Armature for Bosch Drill gsb 600', qty: 1 },
+    { material_request: 'MREQ-60653', item_name: 'Field coil for Bosch Drill gsb 600', qty: 1 }]),
+  POr('PO-HR0485', { supplier: 'Tac Automation Private Limited-S001922', transaction_date: '2026-10-03', schedule_date: '2026-09-26', status: 'To Receive and Bill', docstatus: 1,
+    workflow_state: 'Approved', grand_total: 61950 }, [{ material_request: 'MREQ-60029', item_name: 'Servo drive 2 kW', qty: 1 }]));
+ERP['Supplier Quotation'] = [];
+ERP.Supplier = [{ name: 'Gandhi Automations Pvt. Ltd.-S000463', supplier_name: 'Gandhi Automations Pvt. Ltd.-S000463', disabled: 0 }];
 const PDF = '%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj 3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 144]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF';
 function fakeErp(u) {
   if (u.pathname.startsWith('/api/resource/')) {
     const dt = decodeURIComponent(u.pathname.slice(14)), filters = JSON.parse(u.searchParams.get('filters'));
-    const ok = x => filters.every(([f, op, val]) => op === 'in' ? val.includes(x[f]) : op === '=' ? x[f] === val : op === '>=' ? String(x[f]) >= String(val)
-      : new RegExp('^' + String(val).split('%').map(y => y.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$', 'i').test(x[f]));
+    const ok = x => filters.every(fl => { const [f, op, val] = fl.length === 4 ? fl.slice(1) : fl;
+      return op === 'in' ? val.includes(x[f]) : op === '=' ? x[f] === val : op === '!=' ? x[f] !== val : op === '>=' ? String(x[f]) >= String(val)
+      : new RegExp('^' + String(val).split('%').map(y => y.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$', 'i').test(x[f]); });
     return new Response(JSON.stringify({ data: (ERP[dt] || []).filter(ok) }));
   }
   return new Response(PDF, { headers: { 'content-type': 'application/pdf' } });
@@ -96,6 +125,20 @@ for (const [mins, id, sup, sum, rows, note] of [
   await msg('919000000001@s.whatsapp.net', 'x', mins, 'Hi Neeraj, one task for you —\n' + sup + ': ' + sum + '\n\nOur debit notes missing in their ledger:\n' +
     rows.join('\n') + (note ? '\n\n' + note : '') + '\n\nWhen can you finish it? Put a date on the link.\nClose it there when done:\nhttps://tools.xpertpack.in/tasks/t/' + id);
 }
+// 🗂️ Mgmt Tasks: the management group, Hitesh Sir's task from 8447731710 and two from the task number 8383076593.
+env.DB.raw.prepare("INSERT INTO chats (jid, name, kind) VALUES ('GM@g.us', 'Neeraj Sharma X Mgmt', 'group')").run();
+env.DB.raw.prepare("INSERT INTO followup_notes (po, mr, supplier, approval, expected, notes, updated) VALUES ('PO-HR0485', 'MREQ-60029', 'Tac Automation', 'Approved', '30-12-2026', " +
+  "'01-12-2026 11:33 · planning1: material dispatch by 30-12-26', 1)").run();
+await call('/webhook?token=' + tok, { method: 'POST', body: JSON.stringify({ event: 'xp.rows', data: { rows: [
+  { id: 'MG1', t: Date.now() - 95 * 60000, chat: 'GM@g.us', chat_name: 'Neeraj Sharma X Mgmt', sender: '918447731710@s.whatsapp.net', sender_phone: '918447731710', sender_name: 'Hermes', text:
+    'नीरज जी, ये material requests आज ही आगे बढ़ाएं:\n1. MREQ-64605 – Super refractory castable (high temp) × 50 – बहुत ज़रूरी। आज PO और delivery date बताएं।\n' +
+    '2. MREQ-64157 – Randa machine double-pulley motor 7.5 kW – PO कब तक?\n3. MREQ-63862 – Digital printer inks (C/M/B/Y) + cleaning solution – PO कब तक?\n' +
+    '4. MREQ-60653 – Bosch grinder GWS 600 / drill GSB 600 armature, field coil, carbon brush + grease – 3 Oct से अधूरा है, इसके PO आप बनाएं।\n' +
+    '5. Dock lift – Gandhi Automation: Gomesh जी से बात करके PO raise करवाएं।\nहर एक का PO नंबर और date आज शाम तक भेजें।\n– Hitesh' },
+  { id: 'MG2', t: Date.now() - 50 * 60000, chat: 'GM@g.us', chat_name: 'Neeraj Sharma X Mgmt', sender: '918383076593@s.whatsapp.net', sender_phone: '918383076593', sender_name: 'Hermes',
+    text: "Neeraj, 'PO-HR0485 servo drive delivery' was due on 28 Nov. When will you close it? https://tools.xpertpack.in/tasks/t/Zx81" },
+  { id: 'MG3', t: Date.now() - 30 * 60000, chat: 'GM@g.us', chat_name: 'Neeraj Sharma X Mgmt', sender: '918383076593@s.whatsapp.net', sender_phone: '918383076593', sender_name: 'Hermes',
+    text: 'Good morning! Today\'s review meeting is at 11:00.' }] } }) });
 await msg(ME_LID + '@lid', 'me', 120, '#kaam Jyoti Timbers: payment kal ho jayega');
 await msg(ME_LID + '@lid', 'me', 110, '#kaam Shivani Steel - 2 coil short ka debit note aaj');
 http.createServer(async (req, res) => {

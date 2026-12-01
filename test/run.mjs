@@ -911,7 +911,7 @@ await rpc('setWaLockMinutes', 15);
   assert.equal(cards.length, 5, 'one card per task: the direct copy, the group copy, its reminders and notices together');
   const c360 = byNum('360');
   assert.deepEqual([c360.id, c360.ids.sort().join(), c360.key, c360.title, c360.from, c360.reminders, c360.done, c360.chat, c360.quote, c360.where.join(' + ')],
-    ['d1', 'd1,g1,n1,r1', 'KEY360', 'Alpack material: talk to Chaudhary Timber on moisture', 'Anant', 1, false, 'G@g.us', 'g1', 'direct chat + Neeraj Sharma X Mgmt']);
+    ['d1', 'd1,g1,n1,r1,task:KEY360', 'KEY360', 'Alpack material: talk to Chaudhary Timber on moisture', 'Anant', 1, false, 'G@g.us', 'g1', 'direct chat + Neeraj Sharma X Mgmt']);
   assert.equal(c360.notices[0].text, 'Neeraj will finish by 28 Nov.', 'a "will finish by" notice does not close it');
   assert.equal(c360.url, 'https://tools.xpertpack.in/tasks/t/KEY360');
   const c340 = byNum('340');
@@ -923,6 +923,30 @@ await rpc('setWaLockMinutes', 15);
   const reopened = buildTaskCards([tm('g9', 0, 'G@g.us', '📌 *Task #9* for Neeraj — from Anant\nX task\nDue: 1 Dec', true),
     tm('r9', 50, 'H@lid', "Neeraj, 'X task' was due on 1 Dec. When will you close it?\nhttps://tools.xpertpack.in/tasks/t/K9")]);
   assert.deepEqual([reopened.length, reopened[0].done, reopened[0].key], [1, false, 'K9'], 'a new reminder reopens a task ticked off here (joined by its title)');
+  // The daily digest lists every open task with its link: it names tasks, and one that is overdue but no longer on it was closed.
+  const N0 = Date.parse('2026-12-01T12:00:00Z');
+  const tq = (id, h, chat, text) => ({ id, t: N0 - h * 3600000, chat, chatName: /g\.us$/.test(chat) ? 'Neeraj Sharma X Mgmt' : 'Hermes', text, done: false, doneAt: 0 });
+  const DIG = "Hi Neeraj, 22 of your tasks need you today:\n\n1. Get quotes for VIG sheeter machine cutting… (Hitesh's task) — was due 5 Nov, 26 days late\n" +
+    'https://tools.xpertpack.in/tasks/t/EVz0\n\n2. Generator in chennai — was due 17 Nov, 14 days late\nhttps://tools.xpertpack.in/tasks/t/LYTX\n\n' +
+    "3. Taisheng TSV2-1628 spares: get 2 local quotes… (Hitesh's task) — was due 20 Nov, 11 days late\nhttps://tools.xpertpack.in/tasks/t/sGnW";
+  const dc = buildTaskCards([tq('dg', 3, 'H@lid', DIG),
+    tq('nd', 50, 'H@lid', "Neeraj, what's the status on this? It was due 20 Nov. (Hitesh's task)"),
+    tq('nx', 51, 'H@lid', 'Neeraj, please put a date on this. When will it be done?'),
+    tq('ol', 400, 'A@lid', "Neeraj, 'Old thing' was due on 1 Nov. When will you close it? https://tools.xpertpack.in/tasks/t/OLD1"),
+    tq('nw', 1, 'H@lid', 'Get warm LED drop lighting for Dispatch\n\nPlease finish by 3 Dec.\nhttps://tools.xpertpack.in/tasks/t/LED1'),
+    tq('ak', 2, 'H@lid', 'Done, thanks Neeraj 👍'), tq('v1', 30, 'H@lid', 'Visitor at the gate — Bawal 379 Plant\nAyush Pradhan\nhttps://tools.xpertpack.in/visitors/a/TeX'),
+    tq('v2', 1, 'H@lid', 'Visitor at the gate — Bawal 379 Plant\nRahul\nhttps://tools.xpertpack.in/visitors/a/ZOX')], { 'task:LYTX': N0 }, N0);
+  const dk = k => dc.find(c => c.key === k);
+  assert.deepEqual(dc.filter(c => !c.done).map(c => c.title || c.text.slice(0, 20)).sort(),
+    ['Get quotes for VIG sheeter machine cutting', 'Get warm LED drop lighting for Dispatch', 'Taisheng TSV2-1628 spares: get 2 local quotes', 'Visitor at the gate '],
+    'open: the digest\'s tasks (one ticked off here), a new task, and today\'s visitor');
+  assert.deepEqual([dk('sGnW').reminders, dk('sGnW').ids.sort().join(), dk('sGnW').from, dk('sGnW').noCheck],
+    [1, 'nd,task:sGnW', 'Hitesh', false], 'a reminder without a link joins the one task with that due date and giver');
+  assert.deepEqual([dk('EVz0').noCheck, dk('EVz0').where.join()], [true, 'daily digest'], 'known only from the digest: nothing to check in ERP');
+  assert.deepEqual([dk('LYTX').done, dk('OLD1').done, dk('OLD1').auto.slice(0, 33)], [true, true, 'No longer on the task system\'s da']);
+  assert.equal(dc.find(c => c.ids[0] === 'nx').auto, 'A reminder without its task link — the task itself is on its own card');
+  assert.ok(dc.find(c => c.ids[0] === 'ak').done && dc.find(c => c.ids[0] === 'v1').done && dc.find(c => c.ids[0] === 'dg').done,
+    'thanks, yesterday\'s visitor and the digest itself need nothing');
   assert.deepEqual(flagReasons({ text: '📌 *Task #435* for Neeraj — from Krishan\nSupplier debit note\nDue: 2 Dec', is_group: 1 }), ['tasksys'],
     "the group's copy of a task is a task-system message, not a Priority one");
   assert.deepEqual(flagReasons({ text: '📅 #341 Shivani Steels: Neeraj will finish by 28 Nov.', is_group: 1 }), [], 'its notices are not kept on any list');
@@ -960,7 +984,7 @@ await rpc('setWaLockMinutes', 15);
 
   let mg = await rpc('getMgmtTasks');
   assert.deepEqual([mg.groups, mg.sources[0].tasks.length], [[], 0], 'before the group is seen');
-  assert.deepEqual(mg.sources[1].tasks.map(t => [t.title.slice(0, 20), t.ids.length]),
+  assert.deepEqual(mg.sources[1].tasks.map(t => [t.title.slice(0, 20), t.ids.filter(i => !/^task:/.test(i)).length]),
     [['Debit note to Shakti', 2], ['Shivani Steels: 3 de', 2], ['Shanker: 5 debit not', 1]],
     "the task system's tasks from any chat are there already, one card per task (two reminders of one task: one card)");
   env.DB.raw.prepare("INSERT INTO chats (jid, name, kind) VALUES ('GMGMT@g.us', 'Neeraj Sharma X Mgmt', 'group')").run();

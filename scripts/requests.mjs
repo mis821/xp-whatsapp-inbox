@@ -83,8 +83,10 @@ function mgmtTasks() {
     .forEach(c => { names[c.jid] = c.name || ''; });
   const ist = t => new Date(t + 19800000).toISOString().slice(0, 16).replace('T', ' ');
   const tasks = [], pos = new Set();
-  mgmtSources(rows, pns, names, now).forEach(src => src.tasks.forEach(t => {
-    tasks.push({ id: t.id, source: src.key, ist: ist(t.last || t.t), done: t.done, auto: t.auto || '', checked: !!t.checked,
+  const marks = {};
+  d1("SELECT msg_id, done_at FROM mgmt_tasks WHERE msg_id LIKE 'task:%' AND done_at IS NOT NULL").forEach(x => { marks[x.msg_id] = x.done_at; });
+  mgmtSources(rows, pns, names, now, marks).forEach(src => src.tasks.forEach(t => {
+    tasks.push({ id: t.id, source: src.key, ist: ist(t.last || t.listed || t.t), done: t.done, auto: t.auto || '', checked: !!t.checked,
       lines: t.result ? t.result.items.length : null, n: t.ids ? t.ids.length : 1, num: t.num || '', text: String(t.title || t.text).replace(/\s+/g, ' ').slice(0, 160) });
     if (!t.done && t.result && t.result.pos) Object.values(t.result.pos).forEach(p => { if (p.docstatus === 1 && p.received < 100) pos.add(p.name); });
   }));

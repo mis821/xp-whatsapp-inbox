@@ -154,6 +154,12 @@ await call('/webhook?token=' + tok, { method: 'POST', body: JSON.stringify({ eve
     text: '📅 #360 Alpack material: talk to Chaudhary Timber on…: Neeraj will finish by 3 Dec.' },
   { id: 'HG3', t: Date.now() - 49 * 60000, chat: 'GM@g.us', chat_name: 'Neeraj Sharma X Mgmt', sender: '918383076593@s.whatsapp.net', sender_phone: '918383076593',
     text: '📌 *Task #340* for Neeraj — from Anant\nMaruti Paper: 2 debit notes not in their books (₹8,318), and their CN/26-27/018 (₹99,768) missing in their own books\nDue: 5 Dec' },
+  { id: 'HD3', t: Date.now() - 200 * 60000, chat: '256509053247555@lid', sender: '256509053247555@lid', sender_phone: '918383076593',
+    text: "Hi Neeraj, 3 of your tasks need you today:\n\n1. Get quotes for VIG sheeter machine cutting… (Hitesh's task) — was due 5 Nov, 26 days late\n" +
+      "https://tools.xpertpack.in/tasks/t/EVz0jSXZPtbNuN_y\n\n2. Taisheng TSV2-1628 spares: get 2 local quotes… (Hitesh's task) — was due 20 Nov, 11 days late\n" +
+      'https://tools.xpertpack.in/tasks/t/sGnWBg5EMsdYh-5f\n\n3. Alpack material: talk to Chaudhary… (Anant\'s task) — was due 2 Dec\nhttps://tools.xpertpack.in/tasks/t/ALPK360xYz' },
+  { id: 'HD4', t: Date.now() - 100 * 60000, chat: '256509053247555@lid', sender: '256509053247555@lid', sender_phone: '918383076593',
+    text: "Neeraj, what's the status on this? It was due 20 Nov. (Hitesh's task)" },
   { id: 'HG4', t: Date.now() - 300 * 60000, chat: 'GM@g.us', chat_name: 'Neeraj Sharma X Mgmt', sender: '918383076593@s.whatsapp.net', sender_phone: '918383076593',
     text: '✖ #254 Get S R Mould quote: thermoforming…: cancelled by Hitesh.' }] } }) });
 await msg(ME_LID + '@lid', 'me', 120, '#kaam Jyoti Timbers: payment kal ho jayega');

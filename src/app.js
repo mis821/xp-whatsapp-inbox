@@ -1835,48 +1835,100 @@ export async function checkMgmtTask(env, text) {
 // notices in the group ("✅ #33 …: closed by Anant.", "✖ #254 …: cancelled by Hitesh.", "📅 #341 …: Neeraj will finish by 28 Nov.").
 // All of them are put together into one card per task.
 const TS_NOTICE_RE = /^[^\w#]{0,6}#(\d+)\s+(.+?):\s*((?:closed|cancell?ed|proof received|Neeraj\b)[^\n]*)$/i;
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+// "5 Nov" → the ms of that day (IST), in the year that puts it nearest to now; 0 when it is not a date.
+export function dueMs(s, now) {
+  const m = String(s || '').match(/\b(\d{1,2})\s+([A-Za-z]{3})/);
+  const mon = m ? MONTHS.indexOf(m[2].toLowerCase()) : -1;
+  if (mon < 0) return 0;
+  const y = new Date(now + IST).getUTCFullYear();
+  return [y - 1, y, y + 1].map(yy => Date.UTC(yy, mon, Number(m[1])) - IST).sort((p, q) => Math.abs(p - now) - Math.abs(q - now))[0];
+}
+// The daily digest: "Hi Neeraj, 22 of your tasks need you today:\n\n1. Generator in chennai — was due 17 Nov, 14 days late\n<link>\n\n2. …"
+function digestItems(t) {
+  const out = [], re = /^\s*\d{1,2}\.\s+(.+?)\s*\n\s*https?:\/\/tools\.xpertpack\.in\/tasks\/t\/([A-Za-z0-9_-]+)/gm;
+  let m;
+  while ((m = re.exec(t))) {
+    const line = m[1], who = line.match(/\((\w[\w ]{0,20}?)'s task\)/i);
+    out.push({ key: m[2], title: line.split(/\s+—\s+/)[0].replace(/\s*\((\w[\w ]{0,20}?)'s task\)\s*$/i, '').replace(/…$/, '').trim(),
+               from: who ? who[1] : '', due: ((line.match(/\bdue (\d{1,2} [A-Za-z]{3})/i) || [])[1] || '') });
+  }
+  return out;
+}
 export function taskMsgInfo(text) {
   const t = String(text || '').replace(/\r/g, '').replace(/[*~]+/g, '');
   const lines = t.split('\n').map(l => l.trim()).filter(Boolean);
-  const out = { kind: 'other', key: taskKey(t), num: '', title: '', from: '', due: '', status: '' };
+  const out = { kind: 'other', key: taskKey(t), num: '', title: '', from: '', due: '', status: '', items: null };
+  const who = ((t.match(/\((\w[\w ]{0,20}?)'s task\)/i) || [])[1] || '');
   let m = (lines[0] || '').match(/^\W{0,6}Task\s*#(\d+)\s+for\s+\S+?(?:\s*[—–-]\s*from\s+(.+))?$/i);
   if (m) return Object.assign(out, { kind: 'assign', num: m[1], from: (m[2] || '').trim(), title: lines[1] || '', due: ((t.match(/^Due:\s*(.+)$/mi) || [])[1] || '').trim() });
+  if (/^Hi \w+, \d+ of your tasks? needs? you/i.test(lines[0] || '')) return Object.assign(out, { kind: 'digest', key: '', items: digestItems(t) });
   m = t.match(/\b(?:one task for you|([A-Z][\w .]{0,30}?) has given you a task)\s*[—–:-]*[ \t]*([^\n]*)/i);
   if (m) {
     const at = lines.findIndex(l => /one task for you|has given you a task/i.test(l));
     return Object.assign(out, { kind: 'assign', from: (m[1] || '').trim(), title: m[2].trim() || lines[at + 1] || '',
       due: ((t.match(/finish by ([^.\n]+)/i) || [])[1] || '').trim() });
   }
-  if (/\bwas due on\b|\bwhen will you close it\b/i.test(t)) {
-    return Object.assign(out, { kind: 'remind', title: ((t.match(/'([^'\n]{3,160})'\s+was due on/i) || [])[1] || '').trim(),
-      from: ((t.match(/\((\w[\w ]{0,20}?)'s task\)/i) || [])[1] || ''), due: ((t.match(/was due on ([^.\n]+)/i) || [])[1] || '').trim() });
+  // Reminders: with the task's link, or only "It was due 20 Nov. (Hitesh's task)" — then matched by due date and who gave it.
+  if (/\bwas due\b|\bwhen will (?:you close it|it be done|you finish it)\b|\bwhen can you close it\b|\bstatus on this\b|\bdays? late now\b|\bput a date on this\b|\bdate is missing\b|\bno date on this\b/i.test(t)) {
+    return Object.assign(out, { kind: 'remind', title: ((t.match(/'([^'\n]{3,160})'\s+was due on/i) || [])[1] || '').trim(), from: who,
+      due: ((t.match(/was due(?: on)? (\d{1,2} [A-Za-z]{3})/i) || [])[1] || '').trim() });
   }
   m = (lines[0] || '').match(TS_NOTICE_RE);
-  if (m) return Object.assign(out, { kind: 'notice', num: m[1], title: m[2].replace(/…$/, '').trim(), status: m[3].trim() });
+  if (m) {
+    return Object.assign(out, { kind: 'notice', num: m[1], title: m[2].replace(/…$/, '').trim(), status: m[3].trim(),
+      due: ((m[3].match(/(?:finish by|moved the date to) (\d{1,2} [A-Za-z]{3})/i) || [])[1] || '') });
+  }
   if (/\btask closed\b/i.test(lines[0] || '')) return Object.assign(out, { kind: 'closure', status: lines[0] });
+  if (/^(?:done,?\s*)?thanks?\s+\w+(?:,\s*closed)?\W*$/i.test(lines.join(' '))) return Object.assign(out, { kind: 'ack', status: lines.join(' ') });
+  if (/^(?:reminder: )?visitor (?:at the gate|still waiting)/i.test(lines[0] || '')) return Object.assign(out, { kind: 'visitor', key: '' });
+  if (out.key) return Object.assign(out, { kind: 'assign', title: lines[0] || '', due: ((t.match(/finish by ([^.\n]+)/i) || [])[1] || '').trim() });
   return out;
 }
 const tsNorm = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 40);
 const isGroup = jid => /@g\.us$/.test(String(jid || ''));
-// msgs: [{ id, t, chat, chatName, text, done, doneAt, checked, result }] → cards. A card is done when the task system
-// closed or cancelled it, or when every message of it (not counting notices) is ticked off; a new reminder reopens it.
-export function buildTaskCards(msgs) {
+const VISITOR_OPEN_MS = 12 * 3600000;     // a visitor at the gate is waiting today, not next week
+// msgs: [{ id, t, chat, chatName, text, done, doneAt, checked, result }] → one card per task.
+// marks: { 'task:<link id>': done time } — a task known only from the daily digest is ticked off under that id.
+// A card is done when the task system closed or cancelled it, when it is no longer on the latest daily digest although
+// it was due (overdue tasks are always on it), or when every message of it (not counting notices) was ticked off here;
+// a new reminder reopens it.
+export function buildTaskCards(msgs, marks, now) {
+  marks = marks || {}; now = now || Date.now();
   const items = msgs.map(m => Object.assign({ m }, taskMsgInfo(m.text))).sort((a, b) => a.m.t - b.m.t);
   const cards = [];
-  const card = () => { const c = { members: [], key: '', num: '', title: '', from: '', due: '', reminders: 0, lastReminder: 0, notices: [] }; cards.push(c); return c; };
+  const card = () => { const c = { members: [], key: '', num: '', title: '', from: '', due: '', reminders: 0, lastReminder: 0, notices: [], listed: 0 }; cards.push(c); return c; };
   const add = (c, it) => {
     c.members.push(it);
     ['key', 'num', 'title', 'from'].forEach(f => { if (it[f] && !c[f]) c[f] = it[f]; });
     if (it.due) c.due = it.due;
   };
-  const first = c => c.members[0].m.t;
+  const first = c => c.members.length ? c.members[0].m.t : 0;
   items.filter(i => i.kind === 'assign').forEach(it => {
     const c = cards.find(c => (it.key && c.key === it.key) || (it.num && c.num === it.num) ||
       (!(it.key && c.key) && !(it.num && c.num) && tsNorm(it.title) && tsNorm(c.title) === tsNorm(it.title) && Math.abs(first(c) - it.m.t) <= 20 * 60000)) || card();
     add(c, it);
   });
+  // The daily digests name every open task with its link: they give titles, and the latest one says which tasks are still open.
+  const digests = items.filter(i => i.kind === 'digest');
+  const latest = digests[digests.length - 1];
+  digests.forEach(d => d.items.forEach(x => {
+    let c = cards.find(c => c.key === x.key);
+    if (!c && d === latest) { c = card(); c.key = x.key; }
+    if (!c) return;
+    if (!c.title) c.title = x.title;
+    if (!c.from) c.from = x.from;
+    if (x.due) c.due = x.due;
+    if (d === latest) c.listed = d.m.t;
+  }));
   items.filter(i => i.kind === 'remind').forEach(it => {
-    const c = (it.key && cards.find(c => c.key === it.key)) || (it.title && cards.find(c => tsNorm(c.title) === tsNorm(it.title))) || card();
+    let c = (it.key && cards.find(c => c.key === it.key)) || (it.title && cards.find(c => tsNorm(c.title) === tsNorm(it.title)));
+    if (!c && !it.key && it.due) {                       // no link: the one task with this due date (and giver)
+      const same = cards.filter(c => c.due && dueMs(c.due, now) === dueMs(it.due, now) && (!it.from || !c.from || c.from.toLowerCase() === it.from.toLowerCase()));
+      if (same.length === 1) c = same[0];
+    }
+    if (!c && !it.key) { const n = card(); n.members.push(Object.assign({}, it, { kind: 'nudge' })); n.notices.push({ t: it.m.t, text: String(it.m.text).split('\n')[0] }); return; }
+    if (!c) c = card();
     add(c, it);
     c.reminders++; c.lastReminder = Math.max(c.lastReminder, it.m.t);
   });
@@ -1887,33 +1939,46 @@ export function buildTaskCards(msgs) {
     c.members.push(it);
     if (!c.num) c.num = it.num;
     if (!c.title) c.title = it.title;
+    if (it.due) c.due = it.due;
     c.notices.push({ t: it.m.t, text: it.status });
   });
-  items.filter(i => i.kind === 'closure' || i.kind === 'other').forEach(it => {
+  items.filter(i => ['closure', 'ack', 'visitor', 'other', 'digest'].indexOf(i.kind) !== -1).forEach(it => {
     const c = card();
     add(c, it);
-    if (it.kind === 'closure') c.notices.push({ t: it.m.t, text: it.status });
+    if (it.kind === 'closure' || it.kind === 'ack') c.notices.push({ t: it.m.t, text: it.status });
   });
+  const INFO = ['notice', 'closure', 'ack', 'nudge', 'digest'];
   return cards.map(c => {
+    const vid = c.key ? 'task:' + c.key : '';
     const main = c.members.find(x => x.kind === 'assign' && x.key) || c.members.find(x => x.kind === 'assign') ||
       c.members.find(x => x.kind === 'remind') || c.members[0];
     const grp = c.members.slice().reverse().find(x => isGroup(x.m.chat) && x.kind === 'assign') || c.members.find(x => isGroup(x.m.chat)) || main;
-    const work = c.members.filter(x => x.kind !== 'notice' && x.kind !== 'closure');
+    const work = c.members.filter(x => INFO.indexOf(x.kind) === -1 && !(x.kind === 'visitor' && now - x.m.t > VISITOR_OPEN_MS));
     c.notices.sort((a, b) => b.t - a.t);
     const shut = c.notices.find(n => /\b(closed|cancell?ed)\b/i.test(n.text));
     const latestShut = shut && c.notices[0] === shut;
-    const open = !latestShut && work.some(x => !x.m.done);
+    const last = c.members.length ? Math.max(...c.members.map(x => x.m.t)) : (c.listed || 0);
+    // Off the latest digest: an overdue task always is on it, so one that is not was closed (or its date moved on).
+    const due = dueMs(c.due, now);
+    const dropped = !!(latest && c.key && !c.listed && last < latest.m.t && (!due || due < latest.m.t) && now - latest.m.t < 36 * 3600000);
+    const ticked = vid && marks[vid] ? marks[vid] : 0;
+    const userDone = work.length ? work.every(x => x.m.done) : !!ticked || !c.listed;
+    const open = !latestShut && !dropped && !userDone;
     const ts = c.members.map(x => x.m.t);
-    const reco = main.kind === 'assign' && main.key ? parseRecoTask(main.m.text) : null;
-    return { id: main.m.id, ids: c.members.map(x => x.m.id), t: Math.min(...ts), last: Math.max(...ts), chat: grp.m.chat, quote: grp.m.id,
-      chatName: grp.m.chatName, text: String(main.m.text || '').slice(0, 4000), kind: main.kind, num: c.num, key: c.key,
+    const reco = main && main.kind === 'assign' && main.key ? parseRecoTask(main.m.text) : null;
+    const auto = latestShut ? 'Closed in the task system: ' + shut.text
+      : dropped ? 'No longer on the task system\'s daily list of open tasks — closed there, or its date moved'
+      : !work.length && !c.listed ? (c.members[0] && c.members[0].kind === 'nudge' ? 'A reminder without its task link — the task itself is on its own card'
+        : c.members[0] && c.members[0].kind === 'visitor' ? 'A visitor at the gate (more than 12 hours ago)' : 'A notice from the task system — nothing to answer') : '';
+    return { id: main ? main.m.id : vid, ids: c.members.map(x => x.m.id).concat(vid ? [vid] : []), t: ts.length ? Math.min(...ts) : c.listed, last,
+      chat: grp ? grp.m.chat : '', quote: grp ? grp.m.id : '', chatName: grp ? grp.m.chatName : '',
+      text: main ? String(main.m.text || '').slice(0, 4000) : '', kind: main ? main.kind : 'digest', num: c.num, key: c.key,
       url: c.key ? 'https://tools.xpertpack.in/tasks/t/' + c.key : '', title: c.title, from: c.from, due: c.due,
-      reminders: c.reminders, lastReminder: c.lastReminder, notices: c.notices,
-      where: [...new Set(c.members.map(x => isGroup(x.m.chat) ? x.m.chatName : 'direct chat'))],
-      reco: reco && (reco.rows.length || reco.notes.some(n => n.docs.length)) ? reco : null,
-      done: !open, doneAt: open ? 0 : latestShut ? shut.t : Math.max(0, ...work.map(x => x.m.doneAt || 0), ...c.notices.map(n => n.t)),
-      auto: latestShut ? 'Closed in the task system: ' + shut.text : !work.length ? 'A notice from the task system — nothing to answer' : '',
-      checked: main.m.checked || 0, result: main.m.result || null };
+      reminders: c.reminders, lastReminder: c.lastReminder, notices: c.notices, listed: c.listed,
+      where: [...new Set(c.members.map(x => isGroup(x.m.chat) ? x.m.chatName : 'direct chat'))].concat(c.listed && !c.members.length ? ['daily digest'] : []),
+      reco: reco && (reco.rows.length || reco.notes.some(n => n.docs.length)) ? reco : null, noCheck: !main,
+      done: !open, doneAt: open ? 0 : latestShut ? shut.t : dropped ? latest.m.t : Math.max(0, ticked, ...work.map(x => x.m.doneAt || 0), ...c.notices.map(n => n.t), ...(work.length ? [] : ts)),
+      auto, checked: main ? main.m.checked || 0 : 0, result: main ? main.m.result || null : null };
   });
 }
 
@@ -1923,7 +1988,7 @@ async function mgmtGroups(env) {
 }
 // rows: messages with done state, ERP answer and flag (see getMgmtTasks). Hitesh Sir's number: one card per message.
 // The task number: its group and direct-chat messages and every task-system message (flag tasksys) as one card per task.
-export function mgmtSources(rows, pns, names, now) {
+export function mgmtSources(rows, pns, names, now, marks) {
   const keep = now - MGMT_DONE_DAYS * DAY;
   const sources = MGMT_SOURCES.map(s => ({ key: s.key, phone: s.phone, label: s.label, hello: s.hello, tasks: [] }));
   const tsk = sources.find(s => s.key === 'tasks'), msgs = [];
@@ -1941,7 +2006,7 @@ export function mgmtSources(rows, pns, names, now) {
     if (src === tsk) msgs.push(m);
     else if (!m.done || m.doneAt >= keep) src.tasks.push(m);
   }
-  tsk.tasks = buildTaskCards(msgs).filter(c => !c.done || c.doneAt >= keep).sort((a, b) => b.last - a.last);
+  tsk.tasks = buildTaskCards(msgs, marks || {}, now).filter(c => !c.done || c.doneAt >= keep).sort((a, b) => (b.last || b.listed) - (a.last || a.listed));
   return sources;
 }
 // The page: Hitesh Sir's tasks and the task system's tasks, newest first, with ERP's last answer. Done ones stay MGMT_DONE_DAYS.
@@ -1966,8 +2031,11 @@ export async function getMgmtTasks(env) {
   const names = {};
   (await env.DB.prepare('SELECT jid, name FROM chats WHERE jid IN (SELECT value FROM json_each(?))').bind(JSON.stringify([...new Set(rows.map(r => r.chat))])).all())
     .results.forEach(c => { names[c.jid] = c.name || ''; });
+  const marks = {};
+  (await env.DB.prepare("SELECT msg_id, done_at FROM mgmt_tasks WHERE msg_id LIKE 'task:%' AND done_at IS NOT NULL").all()).results
+    .forEach(x => { marks[x.msg_id] = x.done_at; });
   return { groups: groups.map(g => g.name), erp: { connected: !!erpToken(env), base: ERP_BASE }, checkMs: MGMT_CHECK_MS,
-           sources: mgmtSources(rows, pns, names, now) };
+           sources: mgmtSources(rows, pns, names, now, marks) };
 }
 
 async function runMgmtCheck(env, id) {
@@ -1992,7 +2060,7 @@ async function markMgmtTasks(env, ids, done) {
 export async function checkNewMgmtTasks(env) {
   if (!erpToken(env)) return 0;
   const d = await getMgmtTasks(env);
-  const fresh = d.sources.flatMap(s => s.tasks).filter(t => !t.done && !t.checked).slice(0, MGMT_CRON_PER_RUN);
+  const fresh = d.sources.flatMap(s => s.tasks).filter(t => !t.done && !t.checked && !t.noCheck).slice(0, MGMT_CRON_PER_RUN);
   for (const t of fresh) { try { await runMgmtCheck(env, t.id); } catch (e) { /* asked again on the next run */ } }
   return fresh.length;
 }

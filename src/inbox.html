@@ -2369,7 +2369,7 @@
     (MGMT ? MGMT.sources : []).forEach(function (s) { s.tasks.forEach(function (x) { if (x.id === id) r = s; }); });
     return r;
   }
-  function mgmtStale(t) { return !t.done && (!t.checked || nowMs() - t.checked > MGMT.checkMs); }
+  function mgmtStale(t) { return !t.done && !t.noCheck && (!t.checked || nowMs() - t.checked > MGMT.checkMs); }
   // Open tasks without a fresh ERP answer are asked about one at a time — this sub-tab first, newest first.
   function mgmtCheckNext() {
     if (!MGMT || !MGMT.erp.connected || VIEW !== 'mgmt' || Object.keys(MCHECK).length) return;
@@ -2458,12 +2458,12 @@
     var r = t.result, w = mgmtWorst(t), checking = !!MCHECK[t.id], id = esc(t.id);
     var h = '<div class="pcard mtask' + (w ? ' v-' + w : '') + (t.done ? ' is-done' : '') + '" id="mt-' + domId(t.id) + '">' +
       '<div class="card-top"><span class="supplier">' + esc(t.ids ? 'Task system · ' + s.phone : t.chatName + ' · ' + s.phone) + '</span>' +
-        '<span class="po-date">' + esc(fullTime(t.ids ? t.last : t.t)) + '</span></div>' + mgmtTaskHead(t) + mgmtDocs(t) +
-      (t.reco ? '<details class="meta"><summary>The task message</summary><div class="msgtext">' + waFormat(t.text) + '</div></details>'
+        '<span class="po-date">' + esc(fullTime(t.ids ? (t.last || t.listed) : t.t)) + '</span></div>' + mgmtTaskHead(t) + mgmtDocs(t) +
+      (!t.text ? '' : t.reco ? '<details class="meta"><summary>The task message</summary><div class="msgtext">' + waFormat(t.text) + '</div></details>'
               : '<div class="msgtext">' + waFormat(t.text) + '</div>');
     if (t.auto) h += '<div class="count">✓ ' + esc(t.auto) + '</div>';
     if (MERR[t.id]) h += '<div class="banner red">⚠️ ' + esc(MERR[t.id]) + ' <a href="#" data-act="m-check" data-id="' + id + '">Try again</a></div>';
-    if (!r && t.auto) { /* a notice: nothing to check */ }
+    if (!r && (t.auto || t.noCheck)) { /* a notice, or a task known only from the daily digest: nothing to check */ }
     else if (!r) h += '<div class="count">' + (checking ? '↻ Checking ERP…' : !MGMT.erp.connected ? 'ERP is not connected.' : t.done ? 'Not checked in ERP.' : 'Waiting for the ERP check…') + '</div>';
     else if (!r.items.length) h += t.ids ? '' : '<div class="count">Nothing in this message to look up in ERP — it names no MREQ or PO number and no purchase.</div>';
     else {
@@ -2479,7 +2479,7 @@
       (t.url ? '<a class="bigbtn kaam" target="_blank" rel="noopener" href="' + esc(t.url) + '">🔗 Open task</a>' : '') +
       (r && r.items.length ? '<button class="bigbtn kaam" data-act="m-copy" data-id="' + id + '">📋 Copy reply</button>' +
         '<button class="bigbtn teal" data-act="m-reply" data-id="' + id + '">↩ Reply in group</button>' : '') +
-      (MGMT.erp.connected && !t.auto ? '<button class="bigbtn grey" data-act="m-check" data-id="' + id + '"' + (checking ? ' disabled' : '') + '>' + (checking ? '↻ Checking…' : '↻ Re-check ERP') + '</button>' : '') +
+      (MGMT.erp.connected && !t.auto && !t.noCheck ? '<button class="bigbtn grey" data-act="m-check" data-id="' + id + '"' + (checking ? ' disabled' : '') + '>' + (checking ? '↻ Checking…' : '↻ Re-check ERP') + '</button>' : '') +
       (t.auto ? '' : t.done ? '<button class="bigbtn grey" data-act="m-undo" data-id="' + id + '">↺ Reopen</button>' : '<button class="bigbtn done" data-act="m-done" data-id="' + id + '">✓ Done</button>') +
       '</div><div class="mmeta">' + (r ? 'Checked in ERP ' + esc(fmtTime(r.checked)) : '') + (t.done ? (r ? ' · ' : '') + 'Done ' + esc(fmtTime(t.doneAt)) : '') + '</div></div>';
     return h;

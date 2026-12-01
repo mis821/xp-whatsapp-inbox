@@ -934,17 +934,26 @@ await rpc('setWaLockMinutes', 15);
     tq('nx', 51, 'H@lid', 'Neeraj, please put a date on this. When will it be done?'),
     tq('ol', 400, 'A@lid', "Neeraj, 'Old thing' was due on 1 Nov. When will you close it? https://tools.xpertpack.in/tasks/t/OLD1"),
     tq('nw', 1, 'H@lid', 'Get warm LED drop lighting for Dispatch\n\nPlease finish by 3 Dec.\nhttps://tools.xpertpack.in/tasks/t/LED1'),
+    tq('pv1', 30, 'H@lid', 'Hi Neeraj, one task for you —\nPaper Vantage: 12 debit notes not in their books\n\nhttps://tools.xpertpack.in/tasks/t/PV1'),
+    tq('pv2', 29, 'G@g.us', '📌 *Task #339* for Neeraj — from Anant\nPaper Vantage: 12 debit notes not in their books\nDue: 30 Nov'),
+    tq('sc1', 60, 'G@g.us', '*Scrap rates still not filed — week of 23-29 Nov 2026*\n*1,200 kg* has gone out'),
+    tq('sc2', 4, 'G@g.us', '*Scrap rates still not filed — week of 30 Nov - 06 Dec 2026*\n*0 kg* has gone out'),
     tq('ak', 2, 'H@lid', 'Done, thanks Neeraj 👍'), tq('v1', 30, 'H@lid', 'Visitor at the gate — Bawal 379 Plant\nAyush Pradhan\nhttps://tools.xpertpack.in/visitors/a/TeX'),
     tq('v2', 1, 'H@lid', 'Visitor at the gate — Bawal 379 Plant\nRahul\nhttps://tools.xpertpack.in/visitors/a/ZOX')], { 'task:LYTX': N0 }, N0);
   const dk = k => dc.find(c => c.key === k);
   assert.deepEqual(dc.filter(c => !c.done).map(c => c.title || c.text.slice(0, 20)).sort(),
-    ['Get quotes for VIG sheeter machine cutting', 'Get warm LED drop lighting for Dispatch', 'Taisheng TSV2-1628 spares: get 2 local quotes', 'Visitor at the gate '],
+    ['*Scrap rates still n', 'Get quotes for VIG sheeter machine cutting', 'Get warm LED drop lighting for Dispatch',
+     'Taisheng TSV2-1628 spares: get 2 local quotes', 'Visitor at the gate '],
     'open: the digest\'s tasks (one ticked off here), a new task, and today\'s visitor');
   assert.deepEqual([dk('sGnW').reminders, dk('sGnW').ids.sort().join(), dk('sGnW').from, dk('sGnW').noCheck],
     [1, 'nd,task:sGnW', 'Hitesh', false], 'a reminder without a link joins the one task with that due date and giver');
   assert.deepEqual([dk('EVz0').noCheck, dk('EVz0').where.join()], [true, 'daily digest'], 'known only from the digest: nothing to check in ERP');
   assert.deepEqual([dk('LYTX').done, dk('OLD1').done, dk('OLD1').auto.slice(0, 33)], [true, true, 'No longer on the task system\'s da']);
   assert.equal(dc.find(c => c.ids[0] === 'nx').auto, 'A reminder without its task link — the task itself is on its own card');
+  assert.deepEqual(dc.find(c => c.num === '339').ids.sort(), ['pv1', 'pv2', 'task:PV1'], "the group's copy an hour later is the same task");
+  assert.equal(dc.find(c => c.num === '339').done, true, 'overdue (30 Nov) and not on the latest digest: closed in the task system');
+  assert.deepEqual([dc.find(c => c.ids[0] === 'sc1').auto, dc.find(c => c.ids[0] === 'sc2').done], ['Replaced by a newer message of the same kind', false],
+    "last week's scrap-rate reminder gives way to this week's");
   assert.ok(dc.find(c => c.ids[0] === 'ak').done && dc.find(c => c.ids[0] === 'v1').done && dc.find(c => c.ids[0] === 'dg').done,
     'thanks, yesterday\'s visitor and the digest itself need nothing');
   assert.deepEqual(flagReasons({ text: '📌 *Task #435* for Neeraj — from Krishan\nSupplier debit note\nDue: 2 Dec', is_group: 1 }), ['tasksys'],

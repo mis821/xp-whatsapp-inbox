@@ -1906,7 +1906,8 @@ export function buildTaskCards(msgs, marks, now) {
   const first = c => c.members.length ? c.members[0].m.t : 0;
   items.filter(i => i.kind === 'assign').forEach(it => {
     const c = cards.find(c => (it.key && c.key === it.key) || (it.num && c.num === it.num) ||
-      (!(it.key && c.key) && !(it.num && c.num) && tsNorm(it.title) && tsNorm(c.title) === tsNorm(it.title) && Math.abs(first(c) - it.m.t) <= 20 * 60000)) || card();
+      // the other copy (link vs number) with the same title — the group's copy can come an hour or two later
+      (!(it.key && c.key) && !(it.num && c.num) && tsNorm(it.title) && tsNorm(c.title) === tsNorm(it.title) && Math.abs(first(c) - it.m.t) <= 3 * DAY)) || card();
     add(c, it);
   });
   // The daily digests name every open task with its link: they give titles, and the latest one says which tasks are still open.
@@ -1948,7 +1949,14 @@ export function buildTaskCards(msgs, marks, now) {
     if (it.kind === 'closure' || it.kind === 'ack') c.notices.push({ t: it.m.t, text: it.status });
   });
   const INFO = ['notice', 'closure', 'ack', 'nudge', 'digest'];
+  // A message of the same kind as a newer one ("Scrap rates still not filed — week of …") is replaced by it.
+  const stem = it => tsNorm(String(it.m.text || '').split('\n').find(l => l.trim()).replace(/\d+/g, '')).slice(0, 25);
+  const newest = {};
+  cards.forEach(c => { const o = c.members.length === 1 && c.members[0].kind === 'other' ? c.members[0] : null;
+    if (o && stem(o).length >= 10 && (!newest[stem(o)] || newest[stem(o)] < o.m.t)) newest[stem(o)] = o.m.t; });
   return cards.map(c => {
+    const only = c.members.length === 1 && c.members[0].kind === 'other' ? c.members[0] : null;
+    const replaced = !!(only && stem(only).length >= 10 && newest[stem(only)] > only.m.t);
     const vid = c.key ? 'task:' + c.key : '';
     const main = c.members.find(x => x.kind === 'assign' && x.key) || c.members.find(x => x.kind === 'assign') ||
       c.members.find(x => x.kind === 'remind') || c.members[0];
@@ -1963,10 +1971,11 @@ export function buildTaskCards(msgs, marks, now) {
     const dropped = !!(latest && c.key && !c.listed && last < latest.m.t && (!due || due < latest.m.t) && now - latest.m.t < 36 * 3600000);
     const ticked = vid && marks[vid] ? marks[vid] : 0;
     const userDone = work.length ? work.every(x => x.m.done) : !!ticked || !c.listed;
-    const open = !latestShut && !dropped && !userDone;
+    const open = !latestShut && !dropped && !userDone && !replaced;
     const ts = c.members.map(x => x.m.t);
     const reco = main && main.kind === 'assign' && main.key ? parseRecoTask(main.m.text) : null;
-    const auto = latestShut ? 'Closed in the task system: ' + shut.text
+    const auto = replaced ? 'Replaced by a newer message of the same kind'
+      : latestShut ? 'Closed in the task system: ' + shut.text
       : dropped ? 'No longer on the task system\'s daily list of open tasks — closed there, or its date moved'
       : !work.length && !c.listed ? (c.members[0] && c.members[0].kind === 'nudge' ? 'A reminder without its task link — the task itself is on its own card'
         : c.members[0] && c.members[0].kind === 'visitor' ? 'A visitor at the gate (more than 12 hours ago)' : 'A notice from the task system — nothing to answer') : '';
@@ -1977,7 +1986,7 @@ export function buildTaskCards(msgs, marks, now) {
       reminders: c.reminders, lastReminder: c.lastReminder, notices: c.notices, listed: c.listed,
       where: [...new Set(c.members.map(x => isGroup(x.m.chat) ? x.m.chatName : 'direct chat'))].concat(c.listed && !c.members.length ? ['daily digest'] : []),
       reco: reco && (reco.rows.length || reco.notes.some(n => n.docs.length)) ? reco : null, noCheck: !main,
-      done: !open, doneAt: open ? 0 : latestShut ? shut.t : dropped ? latest.m.t : Math.max(0, ticked, ...work.map(x => x.m.doneAt || 0), ...c.notices.map(n => n.t), ...(work.length ? [] : ts)),
+      done: !open, doneAt: open ? 0 : replaced ? newest[stem(only)] : latestShut ? shut.t : dropped ? latest.m.t : Math.max(0, ticked, ...work.map(x => x.m.doneAt || 0), ...c.notices.map(n => n.t), ...(work.length ? [] : ts)),
       auto, checked: main ? main.m.checked || 0 : 0, result: main ? main.m.result || null : null };
   });
 }

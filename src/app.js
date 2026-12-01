@@ -57,7 +57,10 @@ const PAYMENT_RE = /\b(payments?|paymnt|paymt|pymt|pymnt|pmt|paiment|payement|pa
 
 // The company's task system sends daily "'X' was due on 10 Oct. When will you close it?" reminders
 // with a link to the task. Those go to the Task List tab, not Zaroori.
-const TASKSYS_RE = /tools\.xpertpack\.in\/tasks|\bwas due on\b[\s\S]*\bclose it\b/i;
+// In the management group the same task system writes "📌 *Task #448* for Neeraj — from Anant" (a task) and
+// "✅ #33 …: closed by Anant." / "📅 #341 …: Neeraj will finish by 28 Nov." (notices: no list needs them).
+const TASKSYS_RE = /tools\.xpertpack\.in\/tasks|\bwas due on\b[\s\S]*\bclose it\b|^\W{0,6}Task\s*#\d+\W{0,3}\s+for\s+Neeraj\b/i;
+const TASKSYS_NOTICE_RE = /^[^\w#]{0,6}#\d+\s[^\n]*?:\s*(?:closed|cancell?ed|proof received|Neeraj (?:will finish|moved the date|says it'?s done))/i;
 
 // The company's owners — every message from them gets its own tab. Matched on the last 10 digits.
 export const OWNERS = [
@@ -85,7 +88,8 @@ export function isNoise(r) {
 
 export function flagReasons(r) {
   if (r.from_me || isNoise(r)) return [];
-  if (TASKSYS_RE.test(r.text || '')) return ['tasksys'];
+  if (TASKSYS_NOTICE_RE.test(String(r.text || '').replace(/[*~]+/g, ''))) return [];
+  if (TASKSYS_RE.test(String(r.text || '').replace(/[*~]+/g, ''))) return ['tasksys'];
   const out = [];
   if (ownerOf(r.sender_phone)) out.push('owner');
   if (r.is_group && r.tag) out.push('tag');
@@ -493,7 +497,7 @@ async function selfFilter(env) {
 // when it is opened (getChat) — on a busy day the full set would be megabytes on a phone.
 // Messages stored before the Zaroori list existed (or before a rule changed) get checked once.
 // FLAGS_VERSION goes up whenever flagReasons changes, so old messages are re-checked against it.
-const FLAGS_VERSION = '6';
+const FLAGS_VERSION = '7';
 async function backfillFlags(env) {
   if ((await getSetting(env, 'flags_version')) === FLAGS_VERSION) return;
   let me = { ids: [], nums: [] };
@@ -1536,7 +1540,7 @@ export async function getPaymentAdvices(env, days, fresh) {
 // New tasks are checked by the 10-minute cron, so the answer is usually ready before the page is opened.
 export const MGMT_SOURCES = [
   { key: 'hitesh', phone: '8447731710', label: 'Hitesh Sir — special tasks', hello: 'Hitesh Sir, here is the status:' },
-  { key: 'tasks', phone: '8383076593', label: 'Task management', hello: 'Status update:' }
+  { key: 'tasks', phone: '8383076593', label: 'Task system — all tasks, direct chat + group', hello: 'Status update:' }
 ];
 const MGMT_GROUP_RE = /neeraj\s*sharma\s*x\s*mgmt/i;
 const MGMT_DONE_DAYS = 7;                 // finished tasks stay on the page (under "Done") this long
@@ -1824,65 +1828,146 @@ export async function checkMgmtTask(env, text) {
   return out;
 }
 
-// The task number's own notices: "📌 *Task #435* for Neeraj — …" assigns a task; "✅ #33 …: closed by Anant.",
-// "✖ #254 …: cancelled by Hitesh.", "📅 #341 …: Neeraj will finish by 28 Nov." and "📨 #155 …: Neeraj says it's done"
-// only report on one. A notice needs no answer, so it is listed as done; a task that was later closed or cancelled is done too.
-const TS_TASK_RE = /\bTask\s*#(\d+)\b/i, TS_NOTICE_RE = /^[^\w#]{0,6}#(\d+)\b/, TS_CLOSED_RE = /\b(closed|cancell?ed)\b/i;
-export function mgmtNotices(tasks) {          // tasks: [{ id, t, text }] → { id: reason it needs nothing more }
-  const out = {}, closed = {};
-  tasks.forEach(x => {
-    const txt = String(x.text || '').replace(/[*~_]+/g, '').trim(), m = txt.match(TS_NOTICE_RE);
-    if (!m || TS_TASK_RE.test(txt.slice(0, 30))) return;
-    out[x.id] = 'Notice from the task system';
-    if (TS_CLOSED_RE.test(txt) && (!closed[m[1]] || x.t > closed[m[1]].t)) closed[m[1]] = { t: x.t, how: (txt.match(TS_CLOSED_RE) || [''])[0].toLowerCase() };
-  });
-  tasks.forEach(x => {
-    const m = String(x.text || '').replace(/[*~_]+/g, '').slice(0, 40).match(TS_TASK_RE);
-    if (m && closed[m[1]] && closed[m[1]].t >= x.t) out[x.id] = 'Task #' + m[1] + ' was ' + closed[m[1]].how + ' in the task system';
-  });
+// ---- The task system's messages, one card per task ----
+// The task system (8383076593) sends each task twice: in its direct chat with Neeraj ("Hi Neeraj, one task for you — …"
+// or "Krishan has given you a task — …", with the task's link) and in the management group ("📌 *Task #448* for Neeraj —
+// from Anant", same minute, same title). Later come reminders in the direct chat ("this was due on 5 Nov … <link>") and
+// notices in the group ("✅ #33 …: closed by Anant.", "✖ #254 …: cancelled by Hitesh.", "📅 #341 …: Neeraj will finish by 28 Nov.").
+// All of them are put together into one card per task.
+const TS_NOTICE_RE = /^[^\w#]{0,6}#(\d+)\s+(.+?):\s*((?:closed|cancell?ed|proof received|Neeraj\b)[^\n]*)$/i;
+export function taskMsgInfo(text) {
+  const t = String(text || '').replace(/\r/g, '').replace(/[*~]+/g, '');
+  const lines = t.split('\n').map(l => l.trim()).filter(Boolean);
+  const out = { kind: 'other', key: taskKey(t), num: '', title: '', from: '', due: '', status: '' };
+  let m = (lines[0] || '').match(/^\W{0,6}Task\s*#(\d+)\s+for\s+\S+?(?:\s*[—–-]\s*from\s+(.+))?$/i);
+  if (m) return Object.assign(out, { kind: 'assign', num: m[1], from: (m[2] || '').trim(), title: lines[1] || '', due: ((t.match(/^Due:\s*(.+)$/mi) || [])[1] || '').trim() });
+  m = t.match(/\b(?:one task for you|([A-Z][\w .]{0,30}?) has given you a task)\s*[—–:-]*[ \t]*([^\n]*)/i);
+  if (m) {
+    const at = lines.findIndex(l => /one task for you|has given you a task/i.test(l));
+    return Object.assign(out, { kind: 'assign', from: (m[1] || '').trim(), title: m[2].trim() || lines[at + 1] || '',
+      due: ((t.match(/finish by ([^.\n]+)/i) || [])[1] || '').trim() });
+  }
+  if (/\bwas due on\b|\bwhen will you close it\b/i.test(t)) {
+    return Object.assign(out, { kind: 'remind', title: ((t.match(/'([^'\n]{3,160})'\s+was due on/i) || [])[1] || '').trim(),
+      from: ((t.match(/\((\w[\w ]{0,20}?)'s task\)/i) || [])[1] || ''), due: ((t.match(/was due on ([^.\n]+)/i) || [])[1] || '').trim() });
+  }
+  m = (lines[0] || '').match(TS_NOTICE_RE);
+  if (m) return Object.assign(out, { kind: 'notice', num: m[1], title: m[2].replace(/…$/, '').trim(), status: m[3].trim() });
+  if (/\btask closed\b/i.test(lines[0] || '')) return Object.assign(out, { kind: 'closure', status: lines[0] });
   return out;
+}
+const tsNorm = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 40);
+const isGroup = jid => /@g\.us$/.test(String(jid || ''));
+// msgs: [{ id, t, chat, chatName, text, done, doneAt, checked, result }] → cards. A card is done when the task system
+// closed or cancelled it, or when every message of it (not counting notices) is ticked off; a new reminder reopens it.
+export function buildTaskCards(msgs) {
+  const items = msgs.map(m => Object.assign({ m }, taskMsgInfo(m.text))).sort((a, b) => a.m.t - b.m.t);
+  const cards = [];
+  const card = () => { const c = { members: [], key: '', num: '', title: '', from: '', due: '', reminders: 0, lastReminder: 0, notices: [] }; cards.push(c); return c; };
+  const add = (c, it) => {
+    c.members.push(it);
+    ['key', 'num', 'title', 'from'].forEach(f => { if (it[f] && !c[f]) c[f] = it[f]; });
+    if (it.due) c.due = it.due;
+  };
+  const first = c => c.members[0].m.t;
+  items.filter(i => i.kind === 'assign').forEach(it => {
+    const c = cards.find(c => (it.key && c.key === it.key) || (it.num && c.num === it.num) ||
+      (!(it.key && c.key) && !(it.num && c.num) && tsNorm(it.title) && tsNorm(c.title) === tsNorm(it.title) && Math.abs(first(c) - it.m.t) <= 20 * 60000)) || card();
+    add(c, it);
+  });
+  items.filter(i => i.kind === 'remind').forEach(it => {
+    const c = (it.key && cards.find(c => c.key === it.key)) || (it.title && cards.find(c => tsNorm(c.title) === tsNorm(it.title))) || card();
+    add(c, it);
+    c.reminders++; c.lastReminder = Math.max(c.lastReminder, it.m.t);
+  });
+  items.filter(i => i.kind === 'notice').forEach(it => {
+    const stem = tsNorm(it.title);
+    const c = cards.find(c => c.num && c.num === it.num) ||
+      (stem.length >= 8 && cards.filter(c => c.title && first(c) <= it.m.t && tsNorm(c.title).indexOf(stem) === 0).pop()) || card();
+    c.members.push(it);
+    if (!c.num) c.num = it.num;
+    if (!c.title) c.title = it.title;
+    c.notices.push({ t: it.m.t, text: it.status });
+  });
+  items.filter(i => i.kind === 'closure' || i.kind === 'other').forEach(it => {
+    const c = card();
+    add(c, it);
+    if (it.kind === 'closure') c.notices.push({ t: it.m.t, text: it.status });
+  });
+  return cards.map(c => {
+    const main = c.members.find(x => x.kind === 'assign' && x.key) || c.members.find(x => x.kind === 'assign') ||
+      c.members.find(x => x.kind === 'remind') || c.members[0];
+    const grp = c.members.slice().reverse().find(x => isGroup(x.m.chat) && x.kind === 'assign') || c.members.find(x => isGroup(x.m.chat)) || main;
+    const work = c.members.filter(x => x.kind !== 'notice' && x.kind !== 'closure');
+    c.notices.sort((a, b) => b.t - a.t);
+    const shut = c.notices.find(n => /\b(closed|cancell?ed)\b/i.test(n.text));
+    const latestShut = shut && c.notices[0] === shut;
+    const open = !latestShut && work.some(x => !x.m.done);
+    const ts = c.members.map(x => x.m.t);
+    const reco = main.kind === 'assign' && main.key ? parseRecoTask(main.m.text) : null;
+    return { id: main.m.id, ids: c.members.map(x => x.m.id), t: Math.min(...ts), last: Math.max(...ts), chat: grp.m.chat, quote: grp.m.id,
+      chatName: grp.m.chatName, text: String(main.m.text || '').slice(0, 4000), kind: main.kind, num: c.num, key: c.key,
+      url: c.key ? 'https://tools.xpertpack.in/tasks/t/' + c.key : '', title: c.title, from: c.from, due: c.due,
+      reminders: c.reminders, lastReminder: c.lastReminder, notices: c.notices,
+      where: [...new Set(c.members.map(x => isGroup(x.m.chat) ? x.m.chatName : 'direct chat'))],
+      reco: reco && (reco.rows.length || reco.notes.some(n => n.docs.length)) ? reco : null,
+      done: !open, doneAt: open ? 0 : latestShut ? shut.t : Math.max(0, ...work.map(x => x.m.doneAt || 0), ...c.notices.map(n => n.t)),
+      auto: latestShut ? 'Closed in the task system: ' + shut.text : !work.length ? 'A notice from the task system — nothing to answer' : '',
+      checked: main.m.checked || 0, result: main.m.result || null };
+  });
 }
 
 async function mgmtGroups(env) {
   return (await env.DB.prepare("SELECT jid, name FROM chats WHERE kind = 'group' AND name IS NOT NULL").all()).results
     .filter(g => MGMT_GROUP_RE.test(g.name));
 }
-// The page: every message from the two numbers in the management group (or a direct chat), newest first,
-// with ERP's last answer. Done tasks stay for MGMT_DONE_DAYS.
+// rows: messages with done state, ERP answer and flag (see getMgmtTasks). Hitesh Sir's number: one card per message.
+// The task number: its group and direct-chat messages and every task-system message (flag tasksys) as one card per task.
+export function mgmtSources(rows, pns, names, now) {
+  const keep = now - MGMT_DONE_DAYS * DAY;
+  const sources = MGMT_SOURCES.map(s => ({ key: s.key, phone: s.phone, label: s.label, hello: s.hello, tasks: [] }));
+  const tsk = sources.find(s => s.key === 'tasks'), msgs = [];
+  for (const r of rows) {
+    // GPS messages (also "GPS offline" tasks) are never shown on the dashboard, whoever sends them.
+    if (!String(r.text || '').trim() || isNoise({ text: r.text, chat_name: names[r.chat] || '' })) continue;
+    const phone = (String(r.sender_phone || '').replace(/\D/g, '') || digits(r.sender) || pns[bare(r.sender)] || '').slice(-10);
+    const src = /tasksys/.test(r.reasons || '') ? tsk : sources.find(s => s.phone === phone);
+    if (!src) continue;
+    let result = null;
+    try { result = r.result ? JSON.parse(r.result) : null; } catch (e) { result = null; }
+    const doneAt = Math.max(r.done_at || 0, r.flag_done || 0);
+    const m = { id: r.id, t: r.t, chat: r.chat, chatName: names[r.chat] || (isGroup(r.chat) ? 'Group' : 'Direct chat'), text: String(r.text).slice(0, 4000),
+                done: !!doneAt, doneAt, checked: r.checked || 0, result };
+    if (src === tsk) msgs.push(m);
+    else if (!m.done || m.doneAt >= keep) src.tasks.push(m);
+  }
+  tsk.tasks = buildTaskCards(msgs).filter(c => !c.done || c.doneAt >= keep).sort((a, b) => b.last - a.last);
+  return sources;
+}
+// The page: Hitesh Sir's tasks and the task system's tasks, newest first, with ERP's last answer. Done ones stay MGMT_DONE_DAYS.
 export async function getMgmtTasks(env) {
   const groups = await mgmtGroups(env);
-  const chats = groups.map(g => g.jid).concat(MGMT_SOURCES.map(s => '91' + s.phone + '@s.whatsapp.net'));
-  const rows = (await env.DB.prepare('SELECT m.id, m.t, m.chat, m.sender, m.sender_phone, m.type, m.text, k.done_at, k.checked, k.result ' +
-    'FROM messages m LEFT JOIN mgmt_tasks k ON k.msg_id = m.id WHERE m.chat IN (SELECT value FROM json_each(?)) AND m.from_me = 0 ' +
-    'ORDER BY m.t DESC LIMIT 2000').bind(JSON.stringify(chats)).all()).results;
+  const now = Date.now(), keep = now - MGMT_DONE_DAYS * DAY;
+  // The two numbers' direct chats: by phone number, or by the LID the contact list ties to it.
+  const lids = (await env.DB.prepare("SELECT jid FROM contacts WHERE jid LIKE '%@lid' AND (pn LIKE ? OR pn LIKE ?)")
+    .bind('%' + MGMT_SOURCES[0].phone, '%' + MGMT_SOURCES[1].phone).all()).results.map(c => c.jid);
+  const chats = groups.map(g => g.jid).concat(MGMT_SOURCES.map(s => '91' + s.phone + '@s.whatsapp.net'), lids);
+  const rows = (await env.DB.prepare('SELECT m.id, m.t, m.chat, m.sender, m.sender_phone, m.text, k.done_at, k.checked, k.result, f.done_at AS flag_done, f.reasons ' +
+    'FROM messages m LEFT JOIN mgmt_tasks k ON k.msg_id = m.id LEFT JOIN flags f ON f.msg_id = m.id WHERE m.from_me = 0 AND ' +
+    "(m.chat IN (SELECT value FROM json_each(?)) OR (f.reasons LIKE '%tasksys%' AND (f.done_at IS NULL OR f.done_at > ?))) ORDER BY m.t DESC LIMIT 3000")
+    .bind(JSON.stringify(chats), keep).all()).results;
   // A sender known only by its LID: the contact list knows its phone number.
-  const lids = [...new Set(rows.filter(r => !r.sender_phone && /@lid$/.test(r.sender || '')).map(r => bare(r.sender)))];
+  const senders = [...new Set(rows.filter(r => !r.sender_phone && /@lid$/.test(r.sender || '')).map(r => bare(r.sender)))];
   const pns = {};
-  if (lids.length) {
-    (await env.DB.prepare('SELECT jid, pn FROM contacts WHERE pn IS NOT NULL AND jid IN (SELECT value FROM json_each(?))').bind(JSON.stringify(lids)).all())
+  if (senders.length) {
+    (await env.DB.prepare('SELECT jid, pn FROM contacts WHERE pn IS NOT NULL AND jid IN (SELECT value FROM json_each(?))').bind(JSON.stringify(senders)).all())
       .results.forEach(c => { pns[c.jid] = String(c.pn).replace(/\D/g, ''); });
   }
   const names = {};
-  groups.forEach(g => { names[g.jid] = g.name; });
-  const keep = Date.now() - MGMT_DONE_DAYS * DAY;
-  const out = { groups: groups.map(g => g.name), erp: { connected: !!erpToken(env), base: ERP_BASE }, checkMs: MGMT_CHECK_MS,
-                sources: MGMT_SOURCES.map(s => ({ key: s.key, phone: s.phone, label: s.label, hello: s.hello, tasks: [] })) };
-  for (const r of rows) {
-    const phone = (String(r.sender_phone || '').replace(/\D/g, '') || digits(r.sender) || pns[bare(r.sender)] || '').slice(-10);
-    const src = out.sources.find(s => s.phone === phone);
-    if (!src || !String(r.text || '').trim() || (r.done_at && r.done_at < keep)) continue;
-    let result = null;
-    try { result = r.result ? JSON.parse(r.result) : null; } catch (e) { result = null; }
-    src.tasks.push({ id: r.id, t: r.t, chat: r.chat, chatName: names[r.chat] || prettyJid(r.chat), text: String(r.text).slice(0, 4000),
-      done: !!r.done_at, doneAt: r.done_at || 0, checked: r.checked || 0, result });
-  }
-  const tsk = out.sources.find(s => s.key === 'tasks'), auto = mgmtNotices(tsk.tasks);
-  tsk.tasks = tsk.tasks.filter(t => {
-    if (!auto[t.id] || t.done) return true;
-    t.done = true; t.doneAt = t.t; t.auto = auto[t.id];
-    return t.t >= keep;
-  });
-  return out;
+  (await env.DB.prepare('SELECT jid, name FROM chats WHERE jid IN (SELECT value FROM json_each(?))').bind(JSON.stringify([...new Set(rows.map(r => r.chat))])).all())
+    .results.forEach(c => { names[c.jid] = c.name || ''; });
+  return { groups: groups.map(g => g.name), erp: { connected: !!erpToken(env), base: ERP_BASE }, checkMs: MGMT_CHECK_MS,
+           sources: mgmtSources(rows, pns, names, now) };
 }
 
 async function runMgmtCheck(env, id) {
@@ -1893,11 +1978,14 @@ async function runMgmtCheck(env, id) {
     'ON CONFLICT(msg_id) DO UPDATE SET checked = excluded.checked, result = excluded.result').bind(m.id, result.checked, JSON.stringify(result)).run();
   return result;
 }
+// A card's messages: done here, and — for the task system's messages — on the Priority / report lists too.
 async function markMgmtTasks(env, ids, done) {
   const list = (Array.isArray(ids) ? ids : [ids]).map(String).filter(Boolean).slice(0, 200);
   if (!list.length) return 0;
+  const at = done ? Date.now() : null;
   await env.DB.batch(list.map(id => env.DB.prepare('INSERT INTO mgmt_tasks (msg_id, done_at) VALUES (?, ?) ' +
-    'ON CONFLICT(msg_id) DO UPDATE SET done_at = excluded.done_at').bind(id, done ? Date.now() : null)));
+    'ON CONFLICT(msg_id) DO UPDATE SET done_at = excluded.done_at').bind(id, at))
+    .concat([env.DB.prepare('UPDATE flags SET done_at = ? WHERE msg_id IN (SELECT value FROM json_each(?))').bind(at, JSON.stringify(list))]));
   return list.length;
 }
 // Cron: new tasks get their ERP answer before anyone opens the page.

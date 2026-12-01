@@ -139,6 +139,23 @@ await call('/webhook?token=' + tok, { method: 'POST', body: JSON.stringify({ eve
     text: "Neeraj, 'PO-HR0485 servo drive delivery' was due on 28 Nov. When will you close it? https://tools.xpertpack.in/tasks/t/Zx81" },
   { id: 'MG3', t: Date.now() - 30 * 60000, chat: 'GM@g.us', chat_name: 'Neeraj Sharma X Mgmt', sender: '918383076593@s.whatsapp.net', sender_phone: '918383076593', sender_name: 'Hermes',
     text: 'Good morning! Today\'s review meeting is at 11:00.' }] } }) });
+// The task system's other copy of a task: "📌 Task #N" in the management group, the same minute as the direct chat's message.
+env.DB.raw.prepare("INSERT INTO contacts (jid, name, pn) VALUES ('256509053247555@lid', 'Hermes', '918383076593')").run();
+await call('/webhook?token=' + tok, { method: 'POST', body: JSON.stringify({ event: 'xp.rows', data: { rows: [
+  { id: 'HD1', t: Date.now() - 70 * 60000, chat: '256509053247555@lid', sender: '256509053247555@lid', sender_phone: '918383076593', sender_name: 'Hermes',
+    text: 'Hi Neeraj, one task for you —\nAlpack material: talk to Chaudhary Timber on moisture, tell me today which material you are taking\n\n' +
+      'If he can give the moisture, take one full truck even at ₹10–20 more.\n\nPlease finish by 2 Dec. If that doesn\'t work, change the date on the link.\n' +
+      'Close it there when done:\nhttps://tools.xpertpack.in/tasks/t/ALPK360xYz' },
+  { id: 'HG1', t: Date.now() - 70 * 60000, chat: 'GM@g.us', chat_name: 'Neeraj Sharma X Mgmt', sender: '918383076593@s.whatsapp.net', sender_phone: '918383076593',
+    text: '📌 *Task #360* for Neeraj — from Anant\nAlpack material: talk to Chaudhary Timber on moisture, tell me today which material you are taking\nDue: 2 Dec' },
+  { id: 'HD2', t: Date.now() - 15 * 60000, chat: '256509053247555@lid', sender: '256509053247555@lid', sender_phone: '918383076593',
+    text: "Neeraj, this was due on 2 Dec. When will you close it? (Anant's task)\nIf the date has moved, change it on this link:\nhttps://tools.xpertpack.in/tasks/t/ALPK360xYz" },
+  { id: 'HG2', t: Date.now() - 10 * 60000, chat: 'GM@g.us', chat_name: 'Neeraj Sharma X Mgmt', sender: '918383076593@s.whatsapp.net', sender_phone: '918383076593',
+    text: '📅 #360 Alpack material: talk to Chaudhary Timber on…: Neeraj will finish by 3 Dec.' },
+  { id: 'HG3', t: Date.now() - 49 * 60000, chat: 'GM@g.us', chat_name: 'Neeraj Sharma X Mgmt', sender: '918383076593@s.whatsapp.net', sender_phone: '918383076593',
+    text: '📌 *Task #340* for Neeraj — from Anant\nMaruti Paper: 2 debit notes not in their books (₹8,318), and their CN/26-27/018 (₹99,768) missing in their own books\nDue: 5 Dec' },
+  { id: 'HG4', t: Date.now() - 300 * 60000, chat: 'GM@g.us', chat_name: 'Neeraj Sharma X Mgmt', sender: '918383076593@s.whatsapp.net', sender_phone: '918383076593',
+    text: '✖ #254 Get S R Mould quote: thermoforming…: cancelled by Hitesh.' }] } }) });
 await msg(ME_LID + '@lid', 'me', 120, '#kaam Jyoti Timbers: payment kal ho jayega');
 await msg(ME_LID + '@lid', 'me', 110, '#kaam Shivani Steel - 2 coil short ka debit note aaj');
 http.createServer(async (req, res) => {

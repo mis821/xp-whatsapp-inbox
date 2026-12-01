@@ -35,7 +35,7 @@
 //                                            documents would be offered for, and whether WaSender accepts a PDF upload (a blank
 //                                            one-page PDF). Nothing is sent to anyone; the key is never printed.
 import { execFileSync } from 'node:child_process';
-import { GREETINGS, greetingFor, parseRecoTask, findErpDocs, matchSupplierGroup, waUpload, MGMT_SOURCES, mgmtNotices } from '../src/app.js';
+import { GREETINGS, greetingFor, parseRecoTask, findErpDocs, matchSupplierGroup, waUpload, MGMT_SOURCES, mgmtSources } from '../src/app.js';
 const MGMT_GROUP_TEST = /neeraj\s*sharma\s*x\s*mgmt/i;
 
 const STATUSES = ['asked', 'working', 'done', 'failed'];
@@ -65,33 +65,30 @@ const offline = e => /not connected/i.test(e.message);
 
 const { ACTION, ID = '', STATUS = '', REPLY = '' } = process.env;
 
-// 🗂️ Mgmt Tasks as the dashboard sees them: messages from the two task numbers in the management group (read only).
+// 🗂️ Mgmt Tasks as the dashboard sees them (read only): the same query and the same one-card-per-task rule as the page.
 function mgmtTasks() {
   const groups = d1("SELECT jid, name FROM chats WHERE kind = 'group' AND name IS NOT NULL").filter(g => MGMT_GROUP_TEST.test(g.name));
-  const chats = groups.map(g => g.jid).concat(MGMT_SOURCES.map(s => '91' + s.phone + '@s.whatsapp.net'));
-  const rows = d1('SELECT m.id, m.t, m.chat, m.sender, m.sender_phone, substr(m.text, 1, 300) AS text, k.done_at, k.checked, k.result ' +
-    'FROM messages m LEFT JOIN mgmt_tasks k ON k.msg_id = m.id WHERE m.from_me = 0 AND m.chat IN (SELECT value FROM json_each(' + sql(JSON.stringify(chats)) + ')) ' +
-    'ORDER BY m.t DESC LIMIT 500');
-  const lids = [...new Set(rows.filter(r => !r.sender_phone && /@lid$/.test(r.sender || '')).map(r => String(r.sender)))];
-  const pns = {};
-  if (lids.length) d1('SELECT jid, pn FROM contacts WHERE pn IS NOT NULL AND jid IN (SELECT value FROM json_each(' + sql(JSON.stringify(lids)) + '))')
+  const now = Date.now(), keep = now - 7 * 86400000;
+  const lids = d1("SELECT jid FROM contacts WHERE jid LIKE '%@lid' AND (" + MGMT_SOURCES.map(s => 'pn LIKE ' + sql('%' + s.phone)).join(' OR ') + ')').map(c => c.jid);
+  const chats = groups.map(g => g.jid).concat(MGMT_SOURCES.map(s => '91' + s.phone + '@s.whatsapp.net'), lids);
+  const rows = d1('SELECT m.id, m.t, m.chat, m.sender, m.sender_phone, m.text, k.done_at, k.checked, k.result, f.done_at AS flag_done, f.reasons ' +
+    'FROM messages m LEFT JOIN mgmt_tasks k ON k.msg_id = m.id LEFT JOIN flags f ON f.msg_id = m.id WHERE m.from_me = 0 AND ' +
+    '(m.chat IN (SELECT value FROM json_each(' + sql(JSON.stringify(chats)) + ")) OR (f.reasons LIKE '%tasksys%' AND (f.done_at IS NULL OR f.done_at > " + keep + '))) ' +
+    'ORDER BY m.t DESC LIMIT 3000');
+  const senders = [...new Set(rows.filter(r => !r.sender_phone && /@lid$/.test(r.sender || '')).map(r => String(r.sender)))];
+  const pns = {}, names = {};
+  if (senders.length) d1('SELECT jid, pn FROM contacts WHERE pn IS NOT NULL AND jid IN (SELECT value FROM json_each(' + sql(JSON.stringify(senders)) + '))')
     .forEach(c => { pns[c.jid] = String(c.pn).replace(/\D/g, ''); });
+  d1('SELECT jid, name FROM chats WHERE jid IN (SELECT value FROM json_each(' + sql(JSON.stringify([...new Set(rows.map(r => r.chat))])) + '))')
+    .forEach(c => { names[c.jid] = c.name || ''; });
+  const ist = t => new Date(t + 19800000).toISOString().slice(0, 16).replace('T', ' ');
   const tasks = [], pos = new Set();
-  for (const r of rows) {
-    const phone = (String(r.sender_phone || '').replace(/\D/g, '') || (/@s\.whatsapp\.net$/.test(r.sender || '') ? String(r.sender).split('@')[0].split(':')[0] : '') || pns[r.sender] || '').slice(-10);
-    const src = MGMT_SOURCES.find(s => s.phone === phone);
-    if (!src || !String(r.text || '').trim()) continue;
-    let res = null;
-    try { res = r.result ? JSON.parse(r.result) : null; } catch (e) { res = null; }
-    tasks.push({ id: r.id, t: r.t, source: src.key, ist: new Date(r.t + 19800000).toISOString().slice(0, 16).replace('T', ' '), done: !!r.done_at,
-      checked: !!r.checked, lines: res ? res.items.length : null, text: String(r.text).replace(/\s+/g, ' ').slice(0, 160), pos: res && res.pos ? res.pos : {} });
-  }
-  const auto = mgmtNotices(tasks.filter(t => t.source === 'tasks'));
-  tasks.forEach(t => {
-    if (auto[t.id]) { t.done = true; t.auto = auto[t.id]; }
-    if (!t.done) Object.values(t.pos).forEach(p => { if (p.docstatus === 1 && p.received < 100) pos.add(p.name); });
-    delete t.pos; delete t.t;
-  });
+  mgmtSources(rows, pns, names, now).forEach(src => src.tasks.forEach(t => {
+    tasks.push({ id: t.id, source: src.key, ist: ist(t.last || t.t), done: t.done, auto: t.auto || '', checked: !!t.checked,
+      lines: t.result ? t.result.items.length : null, n: t.ids ? t.ids.length : 1, num: t.num || '', text: String(t.title || t.text).replace(/\s+/g, ' ').slice(0, 160) });
+    if (!t.done && t.result && t.result.pos) Object.values(t.result.pos).forEach(p => { if (p.docstatus === 1 && p.received < 100) pos.add(p.name); });
+  }));
+  tasks.sort((a, b) => b.ist.localeCompare(a.ist));
   const open = tasks.filter(t => !t.done);
   return { groups: groups.map(g => g.name), tasks, open, newest: tasks.length ? tasks[0].ist : '', pos: [...pos] };
 }

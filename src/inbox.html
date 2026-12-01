@@ -331,8 +331,7 @@
 <body>
   <nav class="tabbar views">
     <button class="tab active" data-view="zaroori">⭐ Priority <span class="badge" id="b-zar"></span></button>
-    <button class="tab" data-view="tasks">📋 Task List <span class="badge" id="b-tasks"></span></button>
-    <button class="tab" data-view="reco">🧾 Reconciliation <span class="badge" id="b-reco"></span></button>
+    <span hidden><span id="b-tasks"></span><span id="b-reco"></span></span>
     <button class="tab" data-view="pay">💸 Payment Advices <span class="badge" id="b-pay"></span></button>
     <button class="tab" data-view="owners">👑 Owners <span class="badge" id="b-owners"></span></button>
     <button class="tab" data-view="mgmt">🗂️ Mgmt Tasks <span class="badge" id="b-mgmt"></span></button>
@@ -441,7 +440,9 @@
 
   <!-- ============ MGMT TASKS (8447731710: Hitesh Sir's special tasks · 8383076593: task management) ============ -->
   <section id="v-mgmt" hidden>
-    <p class="viewnote">Tasks posted in the <b>Neeraj Sharma X Mgmt</b> group by the two task numbers, one sub-tab each. Every MREQ and PO number
+    <p class="viewnote">Tasks from the two task numbers, one sub-tab each. <b>83830 76593</b> holds every task of the task system — its direct chat and the
+      <b>Neeraj Sharma X Mgmt</b> group together, <b>one card per task</b> (the copy in the group, its reminders and its status notices are on the same card,
+      and reconciliation tasks show their documents with <b>⬇ PDF</b> / <b>📤 Send to group</b>). Every MREQ and PO number
       in a task is checked in ERP automatically — the material request and its items, its POs (approved or still awaiting approval), quotations,
       and the follow-up sheet's remarks — and a reply is drafted from what ERP shows. Check the draft, fill in anything in <b>[brackets]</b>,
       then <b>📋 Copy</b> it or press <b>↩ Reply in group</b>. Mark the task <b>✓ Done</b> once it is answered.</p>
@@ -449,6 +450,7 @@
     <div class="toolbar">
       <input type="search" id="mq" placeholder="Search task text, MREQ or PO number…">
       <button class="btn" id="mgmtRecheck" title="Ask ERP again about every open task on this tab">↻ Re-check ERP</button>
+      <button class="btn" id="mgmtDocsCsv" title="The reconciliation documents of the open tasks (Excel)">⬇ Documents (Excel)</button>
     </div>
     <div class="chips" id="mchips"></div>
     <div id="merp"></div>
@@ -739,7 +741,7 @@
         '<span class="s s-pay" data-act="zf" data-f="payment">Payment:<b>' + c.fpay + '</b></span>' +
         '<span class="s s-over" data-act="view" data-v="kaam">Work List overdue:<b>' + c.over + '</b></span>' +
         '<span class="s s-today" data-act="view" data-v="kaam">Work List due today:<b>' + c.today + '</b></span>' +
-        '<span class="s s-task" data-act="view" data-v="tasks">Tasks:<b>' + c.tasks + '</b></span>' +
+        '<span class="s s-task" data-act="view" data-v="tasks">Tasks:<b>' + (mgmtOpenTasks() == null ? c.tasks : mgmtOpenTasks()) + '</b></span>' +
         '<span class="s s-owner" data-act="view" data-v="owners">Owners:<b>' + c.owners + '</b></span>' +
       '</div><div class="total">Priority pending: <b>' + c.fopen + '</b></div>';
     $('b-kaam').textContent = (c.over + c.today) || '';
@@ -1077,7 +1079,8 @@
     rpc('getWaReco', [], function (d) {
       RECO = d;
       renderReco();
-      if (VIEW === 'reco') erpLookupNext();
+      if (VIEW === 'mgmt') renderMgmt();
+      if (VIEW === 'reco' || VIEW === 'mgmt') erpLookupNext();
     }, function (e) { if (!RECO) $('rlist').innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; });
   }
   function recoTask(key) { return RECO ? RECO.tasks.filter(function (t) { return t.key === key; })[0] : null; }
@@ -1114,8 +1117,8 @@
     rpc('findErpDocs', [batch], function (res) {
       ERP_BUSY = false;
       batch.forEach(function (k) { ERPC[k] = res[k] || null; });
-      if (VIEW === 'reco') { renderReco(); erpLookupNext(); }
-    }, function (e) { ERP_BUSY = false; ERP_ERR = e.message; if (VIEW === 'reco') renderReco(); });
+      if (VIEW === 'reco' || VIEW === 'mgmt') { renderDocs(); erpLookupNext(); }
+    }, function (e) { ERP_BUSY = false; ERP_ERR = e.message; renderDocs(); });
   }
   function erpCell(no, key) {
     if (!RECO.erp.connected) return '<span class="meta">ERP not connected</span>';
@@ -1157,7 +1160,7 @@
       ERPC[no] = x.doc;
       RECO.sends = RECO.sends || {};
       if (x.sent) {                       // sent meanwhile (another device): show it, never send twice
-        RECO.sends[docKeyC(no)] = x.sent; renderReco();
+        RECO.sends[docKeyC(no)] = x.sent; renderDocs();
         toast('✓ ' + no + ' was already sent to ' + x.sent.chatName + ' on ' + fullTime(x.sent.t));
         return;
       }
@@ -1180,7 +1183,7 @@
           btn.disabled = true; btn.textContent = 'Sending…'; $('modalErr').textContent = '';
           rpc('sendErpDocToGroup', [{ no: no, jid: jid, caption: msg, supplier: t.supplier }], function (res) {
             RECO.sends[docKeyC(no)] = { t: res.t, chatName: res.chatName };
-            closeModal(); toast('📤 ' + no + ' sent to ' + res.chatName); renderReco();
+            closeModal(); toast('📤 ' + no + ' sent to ' + res.chatName); renderDocs();
           }, function (e) {
             $('modalErr').textContent = e.message;
             if (/already sent|being sent/.test(e.message)) { btn.textContent = '✓ Already sent'; loadReco(); return; }
@@ -1265,7 +1268,7 @@
       });
     }).catch(function (e) { showError(e); }).then(function () { delete DL[no]; renderDocs(); });
   }
-  function renderDocs() { renderReco(); renderPay(); }
+  function renderDocs() { renderReco(); renderPay(); if (VIEW === 'mgmt') renderMgmt(); }
 
   // ---------- 💸 Payment Advices ----------
   var PAY = null, PQ = '', PF = 'all', PDAYS = 30, PAY_BUSY = false;
@@ -1987,7 +1990,7 @@
       h += '<div class="card"><div class="stats">' +
         '<div class="stat"><b style="color:var(--teal)">' + tOpen + '</b><span>📋 Open tasks</span></div>' +
         '<div class="stat"><b style="color:#b45309">' + oOpen + '</b><span>👑 Owner messages</span></div></div>' +
-        '<p class="hint"><button class="btn sm" data-act="view" data-v="tasks">📋 Task List</button> ' +
+        '<p class="hint"><button class="btn sm" data-act="view" data-v="tasks">🗂️ Tasks</button> ' +
         '<button class="btn sm" data-act="view" data-v="owners">👑 Owners</button></p></div>';
     }
     if (zOpen.length) {
@@ -2317,7 +2320,43 @@
       if (MGMT) d.sources.forEach(function (s) { s.tasks.forEach(function (t) {     // an answer that came in meanwhile is kept
         var old = mgmtTask(t.id); if (old && old.checked > t.checked) { t.checked = old.checked; t.result = old.result; } }); });
       MGMT = d; renderMgmt(); mgmtCheckNext();
+      if (D && typeof renderTiles === 'function') renderTiles();
     }, function (e) { MGMT_BUSY = false; if (!MGMT) $('mlist').innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; });
+  }
+  function mgmtOpenTasks() {
+    var s = MGMT ? MGMT.sources.filter(function (x) { return x.key === 'tasks'; })[0] : null;
+    return s ? s.tasks.filter(function (t) { return !t.done; }).length : null;
+  }
+  // A task-system card: its title, number, who gave it, due date, reminders, where it came in, and the latest notices.
+  function mgmtTaskHead(t) {
+    if (!t.ids) return '';
+    var bits = [];
+    if (t.num) bits.push('📌 Task #' + esc(t.num));
+    if (t.from) bits.push('from <b>' + esc(t.from) + '</b>');
+    if (t.due) bits.push('due <b>' + esc(t.due) + '</b>');
+    if (t.reminders) bits.push('<b>' + t.reminders + (t.reminders === 1 ? ' reminder' : ' reminders') + '</b> (last ' + esc(fmtTime(t.lastReminder)) + ')');
+    if (t.where && t.where.length) bits.push('came in: ' + esc(t.where.join(' + ')));
+    return (t.title ? '<div class="po-number">' + esc(t.title) + '</div>' : '') + '<div class="meta">' + bits.join(' · ') + '</div>' +
+      (t.notices.length ? '<ul class="rem-list">' + t.notices.slice(0, 4).map(function (n) {
+        return '<li>' + esc(fmtTime(n.t)) + ' · ' + esc(n.text) + '</li>'; }).join('') + '</ul>' : '');
+  }
+  // A reconciliation task's documents, with the same ⬇ PDF / 📤 Send to group (once only) as before.
+  function mgmtDocs(t) {
+    if (!t.reco) return '';
+    if (!RECO) return '<div class="count">Loading the documents…</div>';
+    var rows = t.reco.rows.map(function (r, i) {
+      return '<tr><td>' + (i + 1) + '</td><td><b>' + esc(r.doc) + '</b></td><td>' + esc(r.date) + '</td><td class="num">' + inr(r.amount) + '</td><td>' + esc(r.bill) +
+        '</td><td class="wrapc">' + esc([r.issue, r.note].filter(Boolean).join(' — ')) + '</td><td>' + erpCell(r.doc, t.key) + '</td></tr>';
+    });
+    t.reco.notes.forEach(function (n) {
+      rows.push('<tr class="rnote"><td></td><td>' + (n.docs.length ? n.docs.map(function (d) { return '<b>' + esc(d) + '</b>'; }).join('<br>') : '—') +
+        '</td><td colspan="4" class="wrapc">' + esc(n.text) + '</td><td>' + n.docs.map(function (d) { return erpCell(d, t.key); }).join('') + '</td></tr>');
+    });
+    var docs = recoDocs(t.reco);
+    return '<div class="meta" style="margin:6px 0">🧾 ' + docs.length + (docs.length === 1 ? ' document' : ' documents') + ' · 📤 sent to group: <b>' +
+      docs.filter(sentOf).length + ' of ' + docs.length + '</b></div>' +
+      '<div class="rwrap"><table class="rt reco"><thead><tr><th>Sr No.</th><th>Document No.</th><th>Date</th><th class="num">Amount (₹)</th><th>Their bill no.</th>' +
+      '<th>Issue</th><th>ERP document</th></tr></thead><tbody>' + rows.join('') + '</tbody></table></div>';
   }
   function mgmtSrc() { return MGMT ? MGMT.sources.filter(function (s) { return s.key === MSRC; })[0] || MGMT.sources[0] : null; }
   function mgmtTask(id) {
@@ -2418,13 +2457,15 @@
   function mgmtCard(s, t) {
     var r = t.result, w = mgmtWorst(t), checking = !!MCHECK[t.id], id = esc(t.id);
     var h = '<div class="pcard mtask' + (w ? ' v-' + w : '') + (t.done ? ' is-done' : '') + '" id="mt-' + domId(t.id) + '">' +
-      '<div class="card-top"><span class="supplier">' + esc(t.chatName) + ' · ' + esc(s.phone) + '</span><span class="po-date">' + esc(fullTime(t.t)) + '</span></div>' +
-      '<div class="msgtext">' + waFormat(t.text) + '</div>';
-    if (t.auto) h += '<div class="count">✓ ' + esc(t.auto) + ' — nothing to answer.</div>';
+      '<div class="card-top"><span class="supplier">' + esc(t.ids ? 'Task system · ' + s.phone : t.chatName + ' · ' + s.phone) + '</span>' +
+        '<span class="po-date">' + esc(fullTime(t.ids ? t.last : t.t)) + '</span></div>' + mgmtTaskHead(t) + mgmtDocs(t) +
+      (t.reco ? '<details class="meta"><summary>The task message</summary><div class="msgtext">' + waFormat(t.text) + '</div></details>'
+              : '<div class="msgtext">' + waFormat(t.text) + '</div>');
+    if (t.auto) h += '<div class="count">✓ ' + esc(t.auto) + '</div>';
     if (MERR[t.id]) h += '<div class="banner red">⚠️ ' + esc(MERR[t.id]) + ' <a href="#" data-act="m-check" data-id="' + id + '">Try again</a></div>';
     if (!r && t.auto) { /* a notice: nothing to check */ }
     else if (!r) h += '<div class="count">' + (checking ? '↻ Checking ERP…' : !MGMT.erp.connected ? 'ERP is not connected.' : t.done ? 'Not checked in ERP.' : 'Waiting for the ERP check…') + '</div>';
-    else if (!r.items.length) h += '<div class="count">Nothing in this message to look up in ERP — it names no MREQ or PO number and no purchase.</div>';
+    else if (!r.items.length) h += t.ids ? '' : '<div class="count">Nothing in this message to look up in ERP — it names no MREQ or PO number and no purchase.</div>';
     else {
       h += '<div class="rwrap"><table class="rt mt"><thead><tr><th>#</th><th>Asked</th><th>ERP status</th><th>What ERP shows</th></tr></thead><tbody>' +
         r.items.map(function (i) {
@@ -2435,6 +2476,7 @@
         mgmtRows(mgmtDraft(s, t)) + '">' + esc(mgmtDraft(s, t)) + '</textarea></div>';
     }
     h += '<div class="btnrow" style="margin-top:10px">' +
+      (t.url ? '<a class="bigbtn kaam" target="_blank" rel="noopener" href="' + esc(t.url) + '">🔗 Open task</a>' : '') +
       (r && r.items.length ? '<button class="bigbtn kaam" data-act="m-copy" data-id="' + id + '">📋 Copy reply</button>' +
         '<button class="bigbtn teal" data-act="m-reply" data-id="' + id + '">↩ Reply in group</button>' : '') +
       (MGMT.erp.connected && !t.auto ? '<button class="bigbtn grey" data-act="m-check" data-id="' + id + '"' + (checking ? ' disabled' : '') + '>' + (checking ? '↻ Checking…' : '↻ Re-check ERP') + '</button>' : '') +
@@ -2444,7 +2486,9 @@
   }
   function mgmtVisible(src) {
     var q = MQ.toLowerCase();
-    return src.tasks.filter(function (t) { return (MF === 'all' || (MF === 'done') === t.done) && (!q || t.text.toLowerCase().indexOf(q) !== -1); });
+    return src.tasks.filter(function (t) {
+      return (MF === 'all' || (MF === 'done') === t.done) && (!q || (t.text + ' ' + (t.title || '') + ' ' + (t.num ? '#' + t.num : '')).toLowerCase().indexOf(q) !== -1);
+    });
   }
   function renderMgmt() {
     if (!MGMT) return;
@@ -2468,7 +2512,9 @@
       (!MGMT.erp.connected ? '<div class="banner amber">🔌 <b>ERP is not connected yet.</b> Add the GitHub secret <b>ERP_API_TOKEN</b> and run <b>Actions → Deploy</b>; ' +
         'until then the tasks are listed without the ERP check.</div>' : '');
     var list = mgmtVisible(src);
-    $('mcount').textContent = list.length + (list.length === 1 ? ' task' : ' tasks') + ' from ' + src.phone + (MGMT.groups.length ? ' in ' + MGMT.groups.join(', ') : '');
+    $('mcount').textContent = list.length + (list.length === 1 ? ' task' : ' tasks') + (src.key === 'tasks'
+      ? ' from the task system (' + src.phone + ': direct chat' + (MGMT.groups.length ? ' and ' + MGMT.groups.join(', ') : '') + '), one card per task'
+      : ' from ' + src.phone + (MGMT.groups.length ? ' in ' + MGMT.groups.join(', ') : ''));
     $('mlist').innerHTML = list.length ? '<div class="mtasks">' + list.map(function (t) { return mgmtCard(src, t); }).join('') + '</div>'
       : '<div class="empty">' + (MQ ? 'Nothing matches your search.' : MF === 'open' ? 'No open tasks from ' + esc(src.phone) + ' 🎉' : 'Nothing here yet.') + '</div>';
   }
@@ -2479,11 +2525,12 @@
     el.outerHTML = mgmtCard(s, t);
   }
   function mgmtMark(id, done, btn) {
-    call('markMgmtTasks', [[id], done], function () {
-      var t = mgmtTask(id);
+    var t = mgmtTask(id);
+    call('markMgmtTasks', [t && t.ids ? t.ids : [id], done], function () {
       if (t) { t.done = done; t.doneAt = done ? nowMs() : 0; }
       toast(done ? '✓ Marked done' : 'Reopened');
       renderMgmt();
+      if (t && t.ids) { load(true); loadReco(); }
     }, btn);
   }
   function openMgmtReply(id) {
@@ -2498,7 +2545,7 @@
       '<label style="display:flex;gap:6px;align-items:center;margin-top:10px;font-size:13px"><input type="checkbox" id="m-done-after" checked> Mark this task done after sending</label>',
       'Send reply', function (btn) {
         var doneAfter = $('m-done-after').checked;
-        call('queueWaReply', [{ chat: t.chat, quote: t.id, text: text }], function (res) {
+        call('queueWaReply', [{ chat: t.chat, quote: t.quote || t.id, text: text }], function (res) {
           closeModal();
           toast(res.sent ? '↩ Sent through WaSender (WhatsApp Web is closed)' : res.webLive ? '↩ Queued — WhatsApp Web will send it in about 10 seconds'
             : '↩ Queued — it will be sent when WhatsApp Web opens');
@@ -2508,12 +2555,14 @@
   }
 
   function setView(v) {
+    // 📋 Task List and 🧾 Reconciliation are now the task system's sub-tab of 🗂️ Mgmt Tasks: one card per task.
+    if (v === 'tasks' || v === 'reco') { MSRC = 'tasks'; store('msrc', MSRC); v = 'mgmt'; }
     VIEW = v;
     store('view', v);
     document.querySelectorAll('nav.views .tab').forEach(function (b) { b.classList.toggle('active', b.dataset.view === v); });
     ['zaroori', 'tasks', 'reco', 'pay', 'owners', 'mgmt', 'inbox', 'kaam', 'review', 'report', 'claude', 'setup'].forEach(function (k) { $('v-' + k).hidden = k !== v; });
     if (v === 'reco') { if (RECO) renderReco(); loadReco(); }
-    if (v === 'mgmt') { if (MGMT) renderMgmt(); loadMgmt(); }
+    if (v === 'mgmt') { if (MGMT) renderMgmt(); loadMgmt(); loadReco(); }
     if (v === 'pay') { if (PAY) renderPay(); loadPay(false); }
     if (v === 'setup') loadSetup();
     if (v === 'report') loadReport();
@@ -2676,6 +2725,7 @@
   window.addEventListener('beforeunload', function (e) { if (PBULK) { e.preventDefault(); e.returnValue = ''; } });
   $('oq').addEventListener('input', function () { OQ = this.value.trim(); if (D) renderOwners(); });
   $('mq').addEventListener('input', function () { MQ = this.value.trim(); renderMgmt(); });
+  $('mgmtDocsCsv').addEventListener('click', function () { if (RECO) recoCsv(); else toast('The documents are still loading'); });
   $('mgmtRecheck').addEventListener('click', function () {
     var src = mgmtSrc();
     if (!src) return;

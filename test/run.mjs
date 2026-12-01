@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { makeD1 } from './d1.mjs';
 import { makeWorker, dayKey, parseKaam, shortParty, briefText, flagReasons, ownerOf, taskKey, paymentChats, parseRecoTask, docKey, matchSupplierGroup, supplierCode,
-  parseMgmtTask, checkMgmtTask, checkNewMgmtTasks, mgmtNotices, inr, ddmmyyyy } from '../src/app.js';
+  parseMgmtTask, checkMgmtTask, checkNewMgmtTasks, taskMsgInfo, buildTaskCards, inr, ddmmyyyy } from '../src/app.js';
 
 const ROOT = new URL('..', import.meta.url).pathname;
 const ME_PN = '919999900000', ME_LID = '123450000000001';
@@ -884,14 +884,48 @@ await rpc('setWaLockMinutes', 15);
   assert.deepEqual(bold.map(i => [i.mrs, i.suppliers, i.buy]), [[['MREQ-64605'], [], true], [[], ['Gandhi Automation'], true], [[], [], false]],
     "WhatsApp's *bold* marks are ignored; a line that is not about buying is not searched");
   assert.equal(bold[1].text, 'Dock lift – Gandhi Automation: PO raise करवाएं');
-  const notes = mgmtNotices([{ id: 'a', t: 5, text: '✅ #33 Elite Fumigation Pallet Reconciliation: closed by Anant.' },
-    { id: 'b', t: 4, text: "📨 #33 Elite Fumigation: Neeraj says it's done — waiting for Anant's approval." },
-    { id: 'c', t: 3, text: '📌 *Task #33* for Neeraj — from Anant Elite Fumigation Pallet Reconciliation' },
-    { id: 'd', t: 3, text: '📌 *Task #435* for Neeraj — from Krishan Supplier debit note for Aar Tee' },
-    { id: 'e', t: 6, text: '📅 #435 Supplier debit note…: Neeraj will finish by 2 Dec.' },
-    { id: 'f', t: 7, text: '*Scrap rates still not filed — week of 30 Nov - 06 Dec 2026*' }]);
-  assert.deepEqual(notes, { a: 'Notice from the task system', b: 'Notice from the task system', e: 'Notice from the task system',
-    c: 'Task #33 was closed in the task system' }, 'notices need no answer; a closed task is done; an open task and a reminder stay open');
+  // The task system sends each task twice (direct chat with its link, and "📌 Task #N" in the group), then reminders and notices.
+  assert.deepEqual(['kind', 'num', 'from', 'title', 'due'].map(k => taskMsgInfo('📌 *Task #448* for Neeraj — from Anant\nGPS check: HR 47 E 3706\nThe tracker…\nDue: 1 Dec')[k]),
+    ['assign', '448', 'Anant', 'GPS check: HR 47 E 3706', '1 Dec']);
+  assert.deepEqual(['kind', 'key', 'from', 'title', 'due'].map(k => taskMsgInfo('Hi Neeraj, Krishan has given you a task —\nSupplier debit note for Aar Tee\n\nPlease finish by 2 Dec. If that…\nhttps://tools.xpertpack.in/tasks/t/EFkUcNXUZgjsEdCo')[k]),
+    ['assign', 'EFkUcNXUZgjsEdCo', 'Krishan', 'Supplier debit note for Aar Tee', '2 Dec']);
+  assert.deepEqual(['kind', 'key', 'from', 'due'].map(k => taskMsgInfo("Neeraj, this was due on 5 Nov. When will you close it? (Hitesh's task)\nhttps://tools.xpertpack.in/tasks/t/EVz0jSXZ")[k]),
+    ['remind', 'EVz0jSXZ', 'Hitesh', '5 Nov']);
+  assert.deepEqual(['kind', 'num', 'title', 'status'].map(k => taskMsgInfo('✖ #254 Get S R Mould quote: thermoforming…: cancelled by Hitesh.')[k]),
+    ['notice', '254', 'Get S R Mould quote: thermoforming', 'cancelled by Hitesh.']);
+  assert.equal(taskMsgInfo('*Scrap rates still not filed — week of 30 Nov*').kind, 'other');
+  const D0 = Date.parse('2026-11-26T05:04:00Z');
+  const tm = (id, mins, chat, text, done) => ({ id, t: D0 + mins * 60000, chat, chatName: chat === 'G@g.us' ? 'Neeraj Sharma X Mgmt' : 'Hermes', text, done: !!done, doneAt: done ? D0 : 0 });
+  const cards = buildTaskCards([
+    tm('d1', 0, 'H@lid', 'Hi Neeraj, one task for you —\nAlpack material: talk to Chaudhary Timber on moisture\n\nPlease finish by 26 Nov.\nhttps://tools.xpertpack.in/tasks/t/KEY360'),
+    tm('g1', 0, 'G@g.us', '📌 *Task #360* for Neeraj — from Anant\nAlpack material: talk to Chaudhary Timber on moisture\nDue: 26 Nov'),
+    tm('r1', 2000, 'H@lid', "Neeraj, this was due on 26 Nov. When will you close it? (Anant's task)\nhttps://tools.xpertpack.in/tasks/t/KEY360"),
+    tm('n1', 2100, 'G@g.us', '📅 #360 Alpack material: talk to Chaudhary…: Neeraj will finish by 28 Nov.'),
+    tm('d2', 10, 'H@lid', 'Hi Neeraj, one task for you —\nShanker: 5 debit notes not in their books\n\nOur debit notes missing in their ledger:\nPRET-25-00168  22-Sep-25  ₹2,067  (their bill TI/25-26/01811)\n\nhttps://tools.xpertpack.in/tasks/t/KEY340'),
+    tm('g2', 10, 'G@g.us', '📌 *Task #340* for Neeraj — from Anant\nShanker: 5 debit notes not in their books\nDue: 30 Nov'),
+    tm('n2', 3000, 'G@g.us', '✅ #340 Shanker: 5 debit notes not in…: closed by Anant.'),
+    tm('g3', 20, 'G@g.us', '📌 *Task #88* for Neeraj — from Anant\nReplace the rip saw cutter blades\nDue: 27 Nov', true),
+    tm('n3', 30, 'G@g.us', '✖ #254 Get S R Mould quote: thermoforming…: cancelled by Hitesh.'),
+    tm('o1', 40, 'G@g.us', '*Scrap rates still not filed — week of 30 Nov*')]);
+  const byNum = n => cards.find(c => c.num === n);
+  assert.equal(cards.length, 5, 'one card per task: the direct copy, the group copy, its reminders and notices together');
+  const c360 = byNum('360');
+  assert.deepEqual([c360.id, c360.ids.sort().join(), c360.key, c360.title, c360.from, c360.reminders, c360.done, c360.chat, c360.quote, c360.where.join(' + ')],
+    ['d1', 'd1,g1,n1,r1', 'KEY360', 'Alpack material: talk to Chaudhary Timber on moisture', 'Anant', 1, false, 'G@g.us', 'g1', 'direct chat + Neeraj Sharma X Mgmt']);
+  assert.equal(c360.notices[0].text, 'Neeraj will finish by 28 Nov.', 'a "will finish by" notice does not close it');
+  assert.equal(c360.url, 'https://tools.xpertpack.in/tasks/t/KEY360');
+  const c340 = byNum('340');
+  assert.deepEqual([c340.done, c340.auto], [true, 'Closed in the task system: closed by Anant.'], 'closed by the task system');
+  assert.deepEqual(c340.reco && c340.reco.rows.map(r => r.doc), ['PRET-25-00168'], 'a reconciliation task keeps its documents');
+  assert.equal(byNum('88').done, true, 'ticked off here');
+  assert.deepEqual([byNum('254').done, byNum('254').auto], [true, 'Closed in the task system: cancelled by Hitesh.'], 'a notice for a task not seen here');
+  assert.equal(cards.find(c => c.id === 'o1').done, false, 'a reminder of another kind stays open');
+  const reopened = buildTaskCards([tm('g9', 0, 'G@g.us', '📌 *Task #9* for Neeraj — from Anant\nX task\nDue: 1 Dec', true),
+    tm('r9', 50, 'H@lid', "Neeraj, 'X task' was due on 1 Dec. When will you close it?\nhttps://tools.xpertpack.in/tasks/t/K9")]);
+  assert.deepEqual([reopened.length, reopened[0].done, reopened[0].key], [1, false, 'K9'], 'a new reminder reopens a task ticked off here (joined by its title)');
+  assert.deepEqual(flagReasons({ text: '📌 *Task #435* for Neeraj — from Krishan\nSupplier debit note\nDue: 2 Dec', is_group: 1 }), ['tasksys'],
+    "the group's copy of a task is a task-system message, not a Priority one");
+  assert.deepEqual(flagReasons({ text: '📅 #341 Shivani Steels: Neeraj will finish by 28 Nov.', is_group: 1 }), [], 'its notices are not kept on any list');
 
   const ago2 = n => dayKey(Date.now() - n * 86400000);
   const MR = (name, extra, items) => items.map(it => Object.assign({ name, status: 'Pending', per_ordered: 0, per_received: 0, transaction_date: '2026-11-21',
@@ -925,7 +959,10 @@ await rpc('setWaLockMinutes', 15);
     { name: 'Gandhi Glass Indistries-S001890', supplier_name: 'Gandhi Glass Indistries-S001890', disabled: 0 }];
 
   let mg = await rpc('getMgmtTasks');
-  assert.deepEqual([mg.groups, mg.sources.map(x => x.tasks.length)], [[], [0, 0]], 'before the group is seen');
+  assert.deepEqual([mg.groups, mg.sources[0].tasks.length], [[], 0], 'before the group is seen');
+  assert.deepEqual(mg.sources[1].tasks.map(t => [t.title.slice(0, 20), t.ids.length]),
+    [['Debit note to Shakti', 2], ['Shivani Steels: 3 de', 2], ['Shanker: 5 debit not', 1]],
+    "the task system's tasks from any chat are there already, one card per task (two reminders of one task: one card)");
   env.DB.raw.prepare("INSERT INTO chats (jid, name, kind) VALUES ('GMGMT@g.us', 'Neeraj Sharma X Mgmt', 'group')").run();
   env.DB.raw.prepare("INSERT INTO contacts (jid, name, pn) VALUES ('4242@lid', 'Hermes Tasks', '918383076593')").run();
   await post(m('GMGMT@g.us', { key: { participant: '9191@lid', cleanedParticipantPn: '918447731710' }, msg: { messageTimestamp: sec - 600, messageBody: HITESH, message: { conversation: HITESH } } }));
@@ -943,9 +980,10 @@ await rpc('setWaLockMinutes', 15);
   assert.deepEqual(mg.groups, ['Neeraj Sharma X Mgmt']);
   const hit = mg.sources.find(x => x.key === 'hitesh'), tsk = mg.sources.find(x => x.key === 'tasks');
   assert.deepEqual([hit.phone, hit.tasks.map(t => t.id)], ['8447731710', [hId]], "only 8447731710's message on Hitesh Sir's tab — not other members'");
-  assert.equal(tsk.tasks.length, 5, 'task number: by its LID in the group, and in its direct chat');
-  assert.deepEqual(tsk.tasks.filter(t => t.done).map(t => t.auto), ['Notice from the task system', 'Task #88 was closed in the task system'],
-    'its notices, and the task they closed, are listed as done');
+  const tskMine = tsk.tasks.filter(t => t.chat === 'GMGMT@g.us' || t.chat === '918383076593@s.whatsapp.net');
+  assert.equal(tskMine.length, 4, 'task number: by its LID in the group, and in its direct chat — #88 and its notice are one card');
+  assert.deepEqual(tskMine.filter(t => t.done).map(t => [t.num, t.auto]), [['88', 'Closed in the task system: closed by Anant.']], 'the task its notice closed is done');
+  assert.ok(tsk.tasks.some(t => t.reco && t.title.indexOf('Shivani Steels') === 0), "the task system's direct-chat tasks are on the same tab, with their documents");
   assert.deepEqual([hit.tasks[0].chatName, hit.tasks[0].checked, hit.tasks[0].result], ['Neeraj Sharma X Mgmt', 0, null]);
 
   erpCalls.length = 0;
@@ -989,10 +1027,16 @@ await rpc('setWaLockMinutes', 15);
   assert.ok(mg.sources[0].tasks[0].done && mg.sources[0].tasks[0].doneAt);
   await rpc('markMgmtTasks', [hId], false);
   assert.equal((await rpc('getMgmtTasks')).sources[0].tasks[0].done, false);
+  const shakti = (await rpc('getMgmtTasks')).sources[1].tasks.find(t => t.title === 'Debit note to Shakti Gum');
+  await rpc('markMgmtTasks', shakti.ids, true);
+  assert.equal(env.DB.raw.prepare("SELECT COUNT(*) AS n FROM flags WHERE done_at IS NULL AND msg_id IN ('R1', 'R2')").get().n, 0,
+    'a card marked done is done on the other lists too (all its messages)');
+  assert.equal((await rpc('getMgmtTasks')).sources[1].tasks.find(t => t.title === 'Debit note to Shakti Gum').done, true);
   env.DB.raw.prepare('DELETE FROM mgmt_tasks').run();
-  assert.equal(await checkNewMgmtTasks(env), 2, 'two new tasks per cron run');
-  assert.equal(await checkNewMgmtTasks(env), 2);
-  assert.equal(await checkNewMgmtTasks(env), 0, 'all checked — notices and closed tasks are not asked about');
+  const wantChecked = (await rpc('getMgmtTasks')).sources.flatMap(x => x.tasks).filter(t => !t.done).length;
+  let runs = 0, checkedN = 0, nn;
+  while ((nn = await checkNewMgmtTasks(env))) { assert.ok(nn <= 2, 'at most two new tasks per cron run'); checkedN += nn; runs++; assert.ok(runs < 20); }
+  assert.equal(checkedN, wantChecked, 'every open card checked once — notices and closed tasks are not asked about');
   erpDown = 500;
   await assert.rejects(rpc('checkMgmtTask', hId), /ERP did not answer/);
   erpDown = 0;

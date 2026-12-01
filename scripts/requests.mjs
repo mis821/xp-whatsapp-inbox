@@ -128,6 +128,12 @@ if (ACTION === 'list') {
     if (g.samples.filter(x => x.kind === kind).length < 2) g.samples.push({ kind, ist: new Date(r.t + 19800000).toISOString().slice(0, 16), text: t.slice(0, 900) });
   });
   Object.values(by).sort((a, b) => b.n - a.n).forEach(g => console.log('TASKSRC_JSON ' + JSON.stringify(g)));
+  // NAME: texts that start like this (comma-separated), up to 3 full samples each.
+  (process.env.NAME || '').split('|').map(x => x.trim()).filter(Boolean).forEach(p => {
+    const hits = rows.filter(r => String(r.text || '').replace(/[*]/g, '').toLowerCase().startsWith(p.toLowerCase())).slice(0, 3);
+    console.log('TASKSRC_SAMPLE ' + JSON.stringify({ p, n: rows.filter(r => String(r.text || '').replace(/[*]/g, '').toLowerCase().startsWith(p.toLowerCase())).length,
+      samples: hits.map(r => ({ chat: r.chat_name, ist: new Date(r.t + 19800000).toISOString().slice(0, 16), text: String(r.text).slice(0, 1500) })) }));
+  });
 } else if (ACTION === 'followups') {
   const rows = JSON.parse(process.env.TEXT || '[]');
   if (!Array.isArray(rows)) throw new Error('TEXT must be a JSON list of {po, mr, supplier, approval, expected, notes}');

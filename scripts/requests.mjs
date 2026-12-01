@@ -27,6 +27,7 @@
 //                                            with a batch, up to 300 groups in one run (send runs queue one after another)
 //   ACTION=mgmt                            → the 🗂️ Mgmt Tasks the dashboard sees (messages from 8447731710 / 8383076593 in the
 //                                            management group), whether ERP has checked them, and the open POs they mention (read only)
+//   ACTION=tasksources                     → which chats and numbers the task system's messages come from, with samples (read only)
 //   ACTION=followups TEXT='[{"po","mr","supplier","approval","expected","notes"},…]'
 //                                          → load the follow-up sheet's remarks per PO (replaces the earlier ones), shown on 🗂️ Mgmt Tasks
 //   ACTION=erpcheck [TEXT=number,number]   → whether ERP accepts ERP_API_TOKEN, where the 🧾 Reconciliation tab's document
@@ -107,6 +108,25 @@ if (ACTION === 'list') {
   console.log('MGMT_GROUPS ' + JSON.stringify(m.groups));
   console.log('MGMT_TASKS ' + JSON.stringify(m.tasks.slice(0, 40)));
   console.log('MGMT_JSON ' + JSON.stringify({ open: m.open.length, newest: m.newest, pos: m.pos }));
+} else if (ACTION === 'tasksources') {
+  // Where the task system's messages come from (read only): every chat and sender of the last 30 days whose messages are
+  // task-system messages (flag tasksys) or come from a task number, with counts and a few full samples.
+  const since = Date.now() - 30 * 86400000;
+  const rows = d1('SELECT m.id, m.t, m.chat, c.name AS chat_name, m.sender, m.sender_phone, m.text, f.reasons, f.done_at FROM messages m ' +
+    'LEFT JOIN flags f ON f.msg_id = m.id LEFT JOIN chats c ON c.jid = m.chat WHERE m.t > ' + since + ' AND m.from_me = 0 AND (f.reasons LIKE \'%tasksys%\' ' +
+    "OR m.sender_phone LIKE '%8383076593' OR m.sender_phone LIKE '%8447731710' OR m.text LIKE '%one task for you%' OR m.text LIKE '%Task #%') ORDER BY m.t DESC LIMIT 2000");
+  const by = {};
+  rows.forEach(r => {
+    const k = r.chat + ' | ' + (r.sender_phone || r.sender || '');
+    const g = by[k] || (by[k] = { chat: r.chat, name: r.chat_name || '', sender: r.sender_phone || r.sender || '', n: 0, tasksys: 0, open: 0, first: r.t, last: r.t, kinds: {}, samples: [] });
+    g.n++; if (/tasksys/.test(r.reasons || '')) { g.tasksys++; if (!r.done_at) g.open++; }
+    g.first = Math.min(g.first, r.t); g.last = Math.max(g.last, r.t);
+    const t = String(r.text || '');
+    const kind = /one task for you/i.test(t) ? 'one-task' : /Task\s*#\d+/.test(t.slice(0, 40)) ? 'task-#' : /was due on/i.test(t) ? 'due-reminder' : /^[^\w#]{0,6}#\d+/.test(t) ? 'notice-#' : 'other';
+    g.kinds[kind] = (g.kinds[kind] || 0) + 1;
+    if (g.samples.filter(x => x.kind === kind).length < 2) g.samples.push({ kind, ist: new Date(r.t + 19800000).toISOString().slice(0, 16), text: t.slice(0, 900) });
+  });
+  Object.values(by).sort((a, b) => b.n - a.n).forEach(g => console.log('TASKSRC_JSON ' + JSON.stringify(g)));
 } else if (ACTION === 'followups') {
   const rows = JSON.parse(process.env.TEXT || '[]');
   if (!Array.isArray(rows)) throw new Error('TEXT must be a JSON list of {po, mr, supplier, approval, expected, notes}');
@@ -480,5 +500,5 @@ if (ACTION === 'list') {
   try { console.log('WA_UPLOAD ' + JSON.stringify({ ok: true, host: new URL(await waUpload(process.env, blank, 'application/pdf')).host })); }
   catch (e) { console.log('WA_UPLOAD ' + JSON.stringify({ ok: false, error: e.message.slice(0, 200) })); }
 } else {
-  throw new Error('ACTION must be list, update, sessions, mgmt, followups, groups, grouplist, erplist, suppliergroups, rename, addmember, queueadd, removemember, checkmember, admins, groupadmins, invitelinks, status, send, greet or erpcheck');
+  throw new Error('ACTION must be list, update, sessions, mgmt, tasksources, followups, groups, grouplist, erplist, suppliergroups, rename, addmember, queueadd, removemember, checkmember, admins, groupadmins, invitelinks, status, send, greet or erpcheck');
 }

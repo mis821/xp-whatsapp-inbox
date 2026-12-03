@@ -951,6 +951,12 @@ await rpc('setWaLockMinutes', 15);
   assert.deepEqual([dk('EVz0').noCheck, dk('EVz0').where.join()], [true, 'daily digest'], 'known only from the digest: nothing to check in ERP');
   assert.deepEqual([dk('LYTX').done, dk('OLD1').done, dk('OLD1').auto.slice(0, 33)], [true, true, 'No longer on the task system\'s da']);
   assert.equal(dc.find(c => c.ids[0] === 'nx').auto, 'A reminder without its task link — the task itself is on its own card');
+  const later = buildTaskCards([tq('dg', 3, 'H@lid', DIG),
+    tq('ol', 400, 'A@lid', "Neeraj, 'Old thing' was due on 1 Nov. When will you close it? https://tools.xpertpack.in/tasks/t/OLD1"),
+    tq('o2', 450, 'A@lid', "Neeraj, 'Other thing' was due on 2 Nov. When will you close it? https://tools.xpertpack.in/tasks/t/OLD2"),
+    tq('o2b', -30, 'A@lid', "Neeraj, 'Other thing' is 31 days late now.\nhttps://tools.xpertpack.in/tasks/t/OLD2")], {}, N0 + 2 * 86400000);
+  assert.deepEqual([later.find(c => c.key === 'OLD1').done, later.find(c => c.key === 'OLD2').done], [true, false],
+    'no digest the next day: a task off the last one stays closed, unless a newer message about it came');
   assert.deepEqual(dc.find(c => c.num === '339').ids.sort(), ['pv1', 'pv2', 'task:PV1'], "the group's copy an hour later is the same task");
   assert.equal(dc.find(c => c.num === '339').done, true, 'overdue (30 Nov) and not on the latest digest: closed in the task system');
   assert.deepEqual([dc.find(c => c.ids[0] === 'sc1').auto, dc.find(c => c.ids[0] === 'sc2').done], ['Replaced by a newer message of the same kind', false],

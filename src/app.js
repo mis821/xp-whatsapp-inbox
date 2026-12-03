@@ -1967,8 +1967,9 @@ export function buildTaskCards(msgs, marks, now) {
     const latestShut = shut && c.notices[0] === shut;
     const last = c.members.length ? Math.max(...c.members.map(x => x.m.t)) : (c.listed || 0);
     // Off the latest digest: an overdue task always is on it, so one that is not was closed (or its date moved on).
+    // The digest does not come every day, so this holds for a week; any newer message about the task reopens it.
     const due = dueMs(c.due, now);
-    const dropped = !!(latest && c.key && !c.listed && last < latest.m.t && (!due || due < latest.m.t) && now - latest.m.t < 36 * 3600000);
+    const dropped = !!(latest && c.key && !c.listed && last < latest.m.t && (!due || due < latest.m.t) && now - latest.m.t < 7 * DAY);
     const ticked = vid && marks[vid] ? marks[vid] : 0;
     const userDone = work.length ? work.every(x => x.m.done) : !!ticked || !c.listed;
     const open = !latestShut && !dropped && !userDone && !replaced;

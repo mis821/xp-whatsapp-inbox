@@ -27,6 +27,7 @@
 //                                            with a batch, up to 300 groups in one run (send runs queue one after another)
 //   ACTION=mgmt                            → the 🗂️ Mgmt Tasks the dashboard sees (messages from 8447731710 / 8383076593 in the
 //                                            management group), whether ERP has checked them, and the open POs they mention (read only)
+//   ACTION=groupmsgs GROUP='["name",…]' [TEXT=regex] → the stored messages of the groups whose names contain those words (read only)
 //   ACTION=tasksources                     → which chats and numbers the task system's messages come from, with samples (read only)
 //   ACTION=followups TEXT='[{"po","mr","supplier","approval","expected","notes"},…]'
 //                                          → load the follow-up sheet's remarks per PO (replaces the earlier ones), shown on 🗂️ Mgmt Tasks
@@ -136,6 +137,22 @@ if (ACTION === 'list') {
     console.log('TASKSRC_SAMPLE ' + JSON.stringify({ p, n: rows.filter(r => String(r.text || '').replace(/[*]/g, '').toLowerCase().startsWith(p.toLowerCase())).length,
       samples: hits.map(r => ({ chat: r.chat_name, ist: new Date(r.t + 19800000).toISOString().slice(0, 16), text: String(r.text).slice(0, 1500) })) }));
   });
+} else if (ACTION === 'groupmsgs') {
+  // Every stored message of the groups whose names contain the given words (read only). TEXT: optional regex filter.
+  const want = JSON.parse(process.env.GROUP || '[]');
+  if (!Array.isArray(want) || !want.length) throw new Error('GROUP must be a JSON list of group names (or parts of names)');
+  const groups = d1("SELECT jid, name FROM chats WHERE kind = 'group' AND name IS NOT NULL")
+    .filter(g => want.some(w => String(g.name).toLowerCase().indexOf(String(w).toLowerCase()) !== -1));
+  console.log('GROUPMSGS_GROUPS ' + JSON.stringify(groups));
+  const re = process.env.TEXT ? new RegExp(process.env.TEXT, 'i') : null;
+  for (const g of groups) {
+    const rows = d1('SELECT t, from_me, sender_name, sender_phone, type, text FROM messages WHERE chat = ' + sql(g.jid) + ' ORDER BY t');
+    const keep = rows.filter(r => !re || re.test(String(r.text || '')));
+    console.log('GROUPMSGS_JSON ' + JSON.stringify({ group: g.name, total: rows.length,
+      first: rows.length ? new Date(rows[0].t + 19800000).toISOString().slice(0, 16) : '',
+      msgs: keep.slice(-300).map(r => ({ ist: new Date(r.t + 19800000).toISOString().slice(0, 16).replace('T', ' '), me: !!r.from_me,
+        who: r.sender_name || r.sender_phone || '', type: r.type, text: String(r.text || '').slice(0, 1500) })) }));
+  }
 } else if (ACTION === 'followups') {
   const rows = JSON.parse(process.env.TEXT || '[]');
   if (!Array.isArray(rows)) throw new Error('TEXT must be a JSON list of {po, mr, supplier, approval, expected, notes}');
@@ -509,5 +526,5 @@ if (ACTION === 'list') {
   try { console.log('WA_UPLOAD ' + JSON.stringify({ ok: true, host: new URL(await waUpload(process.env, blank, 'application/pdf')).host })); }
   catch (e) { console.log('WA_UPLOAD ' + JSON.stringify({ ok: false, error: e.message.slice(0, 200) })); }
 } else {
-  throw new Error('ACTION must be list, update, sessions, mgmt, tasksources, followups, groups, grouplist, erplist, suppliergroups, rename, addmember, queueadd, removemember, checkmember, admins, groupadmins, invitelinks, status, send, greet or erpcheck');
+  throw new Error('ACTION must be list, update, sessions, mgmt, tasksources, groupmsgs, followups, groups, grouplist, erplist, suppliergroups, rename, addmember, queueadd, removemember, checkmember, admins, groupadmins, invitelinks, status, send, greet or erpcheck');
 }

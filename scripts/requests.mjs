@@ -14,10 +14,13 @@
 //   ACTION=addmember GROUP='["name",…]' PHONE=… [PAUSE=seconds or seconds/batch/break] → add one number to each listed group (exact names) through WaSender
 //   ACTION=checkmember GROUP='["name",…]' PHONE=… → whether that number is in each listed group now (read only)
 //   ACTION=queueadd GROUP='["name",…]' PHONE=… [PAUSE=seconds] → queue adding one number to each listed group; WhatsApp Web
-//                                            on the computer does them one at a time, one every PAUSE seconds (default 120; failed ones are queued again)
+//                                            does them one at a time, one every PAUSE seconds (default 120; failed ones, and ones
+//                                            waiting over a day, are queued again). Also starts the cloud WhatsApp Web (wa-web.yml).
 //   ACTION=removemember GROUP='["name",…]' PHONE=… [PAUSE=seconds or seconds/batch/break] → remove one number from each listed group
 //   ACTION=admins GROUP='["name",…]'      → whether the office number is an admin of each listed group (read only)
-//   ACTION=status                          → WaSender's own view of the WhatsApp session (read only)
+//   ACTION=status                          → WaSender's own view of the WhatsApp session, and the cloud WhatsApp Web's state (read only)
+//   ACTION=paircode TEXT=<public key, PEM>  → the cloud WhatsApp Web's current linking code, encrypted to that key (so the public
+//                                            log shows nothing usable); "none" when it is not waiting to be linked
 //   ACTION=groupadmins GROUP='["name",…]' [PAUSE=seconds] → the admins of each listed group, with number and saved name (read only)
 //   ACTION=invitelinks GROUP='["name",…]' [PAUSE=seconds] → each listed group's invite link (read only; needs the office number to be admin)
 //   ACTION=greet [ID=run]                  → festival wishes already received that GREETINGS would answer;
@@ -59,6 +62,20 @@ async function wa(method, path, payload) {
   try { body = JSON.parse(text); } catch (e) { body = {}; }
   if (!res.ok || body.success === false) throw new Error('WaSender ' + res.status + ': ' + (body.message || text.slice(0, 300)));
   return body.data !== undefined ? body.data : body;
+}
+
+// Starts the cloud WhatsApp Web (.github/workflows/wa-web.yml) now instead of at its next hourly check.
+// Needs the workflow's token (GH_TOKEN); without it the hourly check still picks the work up.
+async function startCloudWeb() {
+  const repo = process.env.GITHUB_REPOSITORY, token = process.env.GH_TOKEN;
+  if (!repo || !token) return 'at the next hourly check';
+  try {
+    const res = await fetch('https://api.github.com/repos/' + repo + '/actions/workflows/wa-web.yml/dispatches', {
+      method: 'POST', body: JSON.stringify({ ref: process.env.GITHUB_REF_NAME || 'main', inputs: { mode: 'run' } }),
+      headers: { Authorization: 'Bearer ' + token, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' }
+    });
+    return res.status === 204 ? 'started' : 'at the next hourly check (GitHub answered ' + res.status + ')';
+  } catch (e) { return 'at the next hourly check'; }
 }
 
 // WaSender answers this when the WhatsApp session is logged out; every later call would fail the same way.
@@ -290,10 +307,13 @@ if (ACTION === 'list') {
     if (!hits.length) { out.missing.push(name); return; }
     for (const { jid } of hits) {
       d1(`INSERT INTO outbox (id, created, chat, text, mentions) VALUES (${sql('A:' + phone + ':' + jid)}, ${now + i}, ${sql(jid)}, ${sql('Add +' + phone + ' to ' + name)}, ${sql(phone)}) ` +
-        `ON CONFLICT(id) DO UPDATE SET status = 'pending', created = excluded.created, error = NULL WHERE outbox.status = 'failed'`);
+        // Failed ones again, and ones still waiting after a day (WhatsApp Web only takes the last day's).
+        `ON CONFLICT(id) DO UPDATE SET status = 'pending', created = excluded.created, error = NULL ` +
+        `WHERE outbox.status = 'failed' OR (outbox.status = 'pending' AND outbox.created < ${now - 86400000})`);
       out.queued++;
     }
   });
+  out.cloud = await startCloudWeb();
   console.log('QUEUEADD_JSON ' + JSON.stringify(out));
 } else if (ACTION === 'removemember') {
   const names = [...new Set(JSON.parse(process.env.GROUP || '[]').map(n => String(n).trim()).filter(Boolean))];
@@ -464,7 +484,26 @@ if (ACTION === 'list') {
   out.addRecent = d1(`SELECT text, status, claimed_at, sent_at, IFNULL(error, '') AS error FROM outbox WHERE id LIKE 'A:%' AND claimed_at IS NOT NULL ORDER BY claimed_at DESC LIMIT 12`)
     .map(r => ({ group: String(r.text).replace(/^Add \+\d+ to /, ''), status: r.status, claimed: r.claimed_at ? new Date(r.claimed_at).toISOString().slice(11, 19) : '', sent: r.sent_at ? new Date(r.sent_at).toISOString().slice(11, 19) : '', error: r.error }));
   out.webSeen = new Date(Number((d1("SELECT v FROM settings WHERE k = 'web_seen'")[0] || {}).v) || 0).toISOString();
+  try {
+    const c = JSON.parse((d1("SELECT v FROM settings WHERE k = 'wa_runner'")[0] || {}).v || 'null');
+    out.cloud = c && { state: c.state, at: new Date(Number(c.at) || 0).toISOString(), okAt: c.okAt ? new Date(Number(c.okAt)).toISOString() : '',
+      added: c.added, refused: c.refused, sent: c.sent, waiting: c.waiting, codes: c.codes, run: c.run, error: c.error };
+  } catch (e) { out.cloud = null; }
   console.log('STATUS_JSON ' + JSON.stringify(out));
+} else if (ACTION === 'paircode') {
+  // Encrypted, because this log is public; only the holder of the private key can read it.
+  const { publicEncrypt, constants } = await import('node:crypto');
+  let pair = null;
+  try { pair = JSON.parse((d1("SELECT v FROM settings WHERE k = 'wa_pair'")[0] || {}).v || 'null'); } catch (e) { pair = null; }
+  const fresh = pair && pair.code && Date.now() - Number(pair.at) < 10 * 60000;
+  if (!fresh) console.log('PAIRCODE_ENC none');
+  else {
+    const key = String(process.env.TEXT || '').replace(/\\n/g, '\n');
+    if (!/BEGIN PUBLIC KEY/.test(key)) throw new Error('TEXT must be a PEM public key');
+    const enc = publicEncrypt({ key, padding: constants.RSA_PKCS1_OAEP_PADDING, oaepHash: 'sha256' },
+      Buffer.from(JSON.stringify({ code: pair.code, at: pair.at })));
+    console.log('PAIRCODE_ENC ' + enc.toString('base64'));
+  }
 } else if (ACTION === 'admins') {
   const names = [...new Set(JSON.parse(process.env.GROUP || '[]').map(n => String(n).trim()).filter(Boolean))];
   if (!names.length || names.length > 300) throw new Error('GROUP must be a JSON list of 1 to 300 group names');

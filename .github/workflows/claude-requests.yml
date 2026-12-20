@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: list, update, sessions, mgmt, tasksources, groupmsgs, followups, groups, grouplist, erplist, suppliergroups, rename, addmember, queueadd, removemember, checkmember, admins, groupadmins, invitelinks, status, send, greet or erpcheck
+        description: list, update, sessions, mgmt, tasksources, groupmsgs, followups, groups, grouplist, erplist, suppliergroups, rename, addmember, queueadd, removemember, checkmember, admins, groupadmins, invitelinks, status, paircode, send, greet or erpcheck
         required: true
         default: list
       id:
@@ -33,13 +33,18 @@ on:
         description: Seconds between groups (addmember 8-120, default 8; send 10-120, default 20, or seconds/batch/break)
         required: false
       text:
-        description: Message text (send); document numbers, comma-separated (erpcheck, optional)
+        description: Message text (send); document numbers, comma-separated (erpcheck, optional); public key (paircode)
         required: false
 
 # Long send runs wait for each other (never two sends at once); every other run goes straight ahead.
 concurrency:
   group: ${{ inputs.action == 'send' && 'claude-send' || format('run-{0}', github.run_id) }}
   cancel-in-progress: false
+
+# queueadd starts the cloud WhatsApp Web workflow (wa-web.yml) straight away.
+permissions:
+  contents: read
+  actions: write
 
 jobs:
   requests:
@@ -77,4 +82,5 @@ jobs:
           PHONE: ${{ inputs.phone }}
           PAUSE: ${{ inputs.pause }}
           TEXT: ${{ inputs.text }}
+          GH_TOKEN: ${{ github.token }}
         run: node scripts/requests.mjs

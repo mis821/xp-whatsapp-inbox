@@ -2326,8 +2326,25 @@ async function getSetup(env, origin) {
     briefs: (await getSetting(env, 'briefs')) === 'on',
     webSync: (await env.DB.prepare("SELECT MAX(received_at) AS r FROM messages WHERE event = 'wa-web'").first()).r || 0,
     msgs: counts.msgs, lastArrival: counts.last || 0, groups: counts.groups, contacts: counts.contacts,
-    namesSynced: Number(await getSetting(env, 'names_synced')) || 0
+    namesSynced: Number(await getSetting(env, 'names_synced')) || 0,
+    cloud: await cloudRunner(env)
   };
+}
+
+// WhatsApp Web on GitHub (scripts/wa-web-runner.mjs): its last state, and while it waits to be
+// linked, the code to enter on the office phone (WhatsApp shows a code for a few minutes only).
+export async function cloudRunner(env) {
+  const read = async k => { try { return JSON.parse((await getSetting(env, k)) || 'null'); } catch (e) { return null; } };
+  const r = await read('wa_runner');
+  if (!r || !r.state) return null;
+  const out = { state: String(r.state), at: Number(r.at) || 0, okAt: Number(r.okAt) || 0, added: Number(r.added) || 0,
+    refused: Number(r.refused) || 0, sent: Number(r.sent) || 0, waiting: Number(r.waiting) || 0 };
+  const pair = await read('wa_pair');
+  if (out.state === 'pairing' && pair && pair.code && Date.now() - Number(pair.at) < 10 * 60000 && Date.now() - out.at < 10 * 60000) {
+    out.code = String(pair.code);
+    out.codeAt = Number(pair.at);
+  }
+  return out;
 }
 
 // ===================================================================

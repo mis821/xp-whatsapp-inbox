@@ -2056,10 +2056,43 @@
   function loadSetup() {
     rpc('getWaSetup', [], renderSetup, function (e) { $('setup').innerHTML = '<div class="banner red">' + esc(e.message) + '</div>'; });
   }
+  // WhatsApp Web on GitHub: does the adds and queued replies while this computer is off.
+  var setupTimer = null;
+  function cloudCard(c) {
+    var h = '<div class="card"><h3>☁️ WhatsApp Web on GitHub (works while this computer is off)</h3>';
+    if (!c) return h + '<p class="hint" style="margin-top:0">Not linked yet. Claude will start the linking and show a code here.</p></div>';
+    var when = c.at ? fmtTime(c.at) : '';
+    var line = {
+      starting: '<b>Starting…</b>',
+      pairing: '<b style="color:var(--amber)">Waiting for the office phone to link</b>',
+      linked: '<b style="color:var(--green)">✓ Linked</b>, starting work',
+      working: '<b style="color:var(--green)">✓ Running now</b>' + (c.waiting ? ' · ' + c.waiting + ' waiting' : ''),
+      done: '<b style="color:var(--green)">✓ Linked</b> · last run finished ' + when,
+      'needs-pairing': '<b style="color:var(--red)">Not linked to the office phone.</b> Claude will start the linking again and show a new code here.',
+      'logged-out': '<b style="color:var(--red)">The office phone removed this linked device.</b> It needs linking again.',
+      error: '<b style="color:var(--red)">The last run stopped with an error</b> (' + when + '). It tries again within the hour.'
+    }[c.state] || esc(c.state);
+    h += '<p class="hint" style="margin-top:0">Status: ' + line + '</p>';
+    if (c.code) {
+      var code = String(c.code).replace(/^(\w{4})(\w{4})$/, '$1-$2');
+      h += '<div style="font:700 30px/1.2 ui-monospace,Consolas,monospace;letter-spacing:4px;margin:8px 0">' + esc(code) + '</div>' +
+        '<ol class="hint" style="padding-left:18px;margin:6px 0">' +
+        '<li>On the office phone, open <b>WhatsApp</b> → <b>Settings</b> (or ⋮) → <b>Linked devices</b> → <b>Link a device</b>.</li>' +
+        '<li>Tap <b>Link with phone number instead</b> (or tap the notification WhatsApp just sent).</li>' +
+        '<li>Enter the code above. It changes after a few minutes; this page shows the current one.</li></ol>';
+    }
+    if (c.added || c.refused || c.sent) h += '<p class="hint">Last run: ' + c.added + ' numbers added, ' + c.refused + ' refused by WhatsApp, ' + c.sent + ' replies sent.</p>';
+    h += '<p class="hint">It starts by itself when numbers are waiting to be added to groups, adds them one every few minutes, and then stops.</p>';
+    return h + '</div>';
+  }
   function renderSetup(s) {
     var ok = s.status === 'connected';
     var webOk = s.webSync && (Date.now() - s.webSync) < 6 * 3600000;
-    $('setup').innerHTML =
+    clearTimeout(setupTimer);
+    if (s.cloud && (s.cloud.state === 'pairing' || s.cloud.state === 'starting' || s.cloud.state === 'linked')) {
+      setupTimer = setTimeout(function () { if ($('setup') && $('setup').offsetParent !== null) loadSetup(); }, 15000);
+    }
+    $('setup').innerHTML = cloudCard(s.cloud) +
       '<div class="card"><h3>1. Messages from WhatsApp Web (Chrome)</h3>' +
       '<p class="hint" style="margin-top:0">Status: ' + (s.webSync ? (webOk ? '<b style="color:var(--green)">✓ running</b>' : '<b style="color:var(--amber)">last seen ' + fmtTime(s.webSync) + '</b> — is the WhatsApp Web tab open?')
                                                     : '<b style="color:var(--red)">not started yet</b>') + '</p>' +

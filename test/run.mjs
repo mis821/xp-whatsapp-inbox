@@ -184,6 +184,24 @@ assert.equal(by('Web Group 5').preview.who, 'Ramesh Jyoti', 'sender named from c
 assert.equal(env.DB.raw.prepare("SELECT name FROM chats WHERE jid = 'G105@g.us'").get().name, 'Web Group 5');
 assert.ok((await rpc('getWaSetup')).webSync > 0);
 
+// WhatsApp Web on GitHub: its state on ⚙️ Setup; the linking code only while it waits and is fresh.
+assert.equal((await rpc('getWaSetup')).cloud, null, 'not set up yet');
+const setKv = (k, v) => env.DB.raw.prepare('INSERT INTO settings (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v').run(k, v);
+setKv('wa_runner', JSON.stringify({ state: 'pairing', at: Date.now(), added: 0 }));
+setKv('wa_pair', JSON.stringify({ code: 'ABCD1234', at: Date.now() }));
+let cloud = (await rpc('getWaSetup')).cloud;
+assert.equal(cloud.state, 'pairing');
+assert.equal(cloud.code, 'ABCD1234', 'code shown while waiting to be linked');
+setKv('wa_pair', JSON.stringify({ code: 'ABCD1234', at: Date.now() - 11 * 60000 }));
+assert.equal((await rpc('getWaSetup')).cloud.code, undefined, 'an old code is not shown');
+setKv('wa_pair', JSON.stringify({ code: 'ABCD1234', at: Date.now() }));
+setKv('wa_runner', JSON.stringify({ state: 'done', at: Date.now(), okAt: Date.now(), added: 5, refused: 1, sent: 2 }));
+cloud = (await rpc('getWaSetup')).cloud;
+assert.equal(cloud.code, undefined, 'no code once linked');
+assert.deepEqual([cloud.state, cloud.added, cloud.refused, cloud.sent], ['done', 5, 1, 2]);
+setKv('wa_runner', '');
+setKv('wa_pair', '');
+
 // Zaroori: tag in a group, "Neeraj" anywhere, payment asked — stays until ticked, whatever happens on WhatsApp.
 assert.deepEqual(flagReasons({ is_group: 1, tag: 1, text: 'Neeraj ji payment kab?' }), ['tag', 'neeraj', 'payment']);
 assert.deepEqual(flagReasons({ is_group: 0, tag: 1, text: 'hello' }), [], 'a 1:1 hello is not zaroori');

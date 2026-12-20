@@ -501,7 +501,7 @@ if (ACTION === 'list') {
     const key = String(process.env.TEXT || '').replace(/\\n/g, '\n');
     if (!/BEGIN PUBLIC KEY/.test(key)) throw new Error('TEXT must be a PEM public key');
     const enc = publicEncrypt({ key, padding: constants.RSA_PKCS1_OAEP_PADDING, oaepHash: 'sha256' },
-      Buffer.from(JSON.stringify({ code: pair.code, at: pair.at })));
+      Buffer.from(JSON.stringify({ code: pair.code, at: pair.at, tail: pair.tail || '' })));
     console.log('PAIRCODE_ENC ' + enc.toString('base64'));
   }
 } else if (ACTION === 'admins') {

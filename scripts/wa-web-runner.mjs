@@ -209,8 +209,13 @@ async function stillLinked() {
 }
 
 async function pair() {
-  // The office number = the number WaSender is linked to.
+  // The office number: the one the dashboard knows as its own (settings.me), else the number
+  // WaSender is linked to.
   let phone = String(process.env.PAIR_PHONE || '').replace(/\D/g, '');
+  if (!phone) {
+    const me = getJson('me') || {};
+    if (/@s\.whatsapp\.net$/.test(String(me.pn || ''))) phone = String(me.pn).split('@')[0].split(':')[0].replace(/\D/g, '');
+  }
   if (!phone) {
     const res = await fetch('https://www.wasenderapi.com/api/user', { headers: { Authorization: 'Bearer ' + process.env.WASENDER_API_KEY } });
     const u = ((await res.json().catch(() => ({}))).data) || {};
@@ -236,7 +241,9 @@ async function pair() {
   const ask = () => page.evaluate(p => (WPP.conn.startLinkDeviceCodeForPhoneNumber
     ? WPP.conn.startLinkDeviceCodeForPhoneNumber(p, true) : WPP.conn.genLinkDeviceCodeForPhoneNumber(p, true)), phone);
   const refresh = () => page.evaluate(() => (WPP.conn.refreshLinkDeviceCode ? WPP.conn.refreshLinkDeviceCode() : null));
+  // Every new code also goes into link.code, so an older one from an event can never come back.
   let code = String(await ask()), shown = '', at = 0;
+  link.code = code;
   const until = Date.now() + PAIR_MIN * 60000;
   while (Date.now() < until) {
     if (!(await wppReady())) {
@@ -244,7 +251,7 @@ async function pair() {
       // is still not linked, start the code again.
       await sleep(5000);
       if (!(await injectWpp().catch(() => false))) continue;
-      if (!(await authed())) { try { await listen(); code = String(await ask()); } catch (e) { /* next round */ } }
+      if (!(await authed())) { try { await listen(); code = link.code = String(await ask()); } catch (e) { /* next round */ } }
     }
     if (await authed()) {
       setSetting('wa_pair', '');
@@ -254,13 +261,13 @@ async function pair() {
     if (link.code && link.code !== code) code = link.code;
     if (link.expired || (!managed && Date.now() - at > 170000)) {
       link.expired = false;
-      try { code = String((managed && await refresh()) || await ask()); }
+      try { code = link.code = String((managed && await refresh()) || await ask()); }
       catch (e) { log('could not get a new code; trying again shortly'); await sleep(10000); continue; }
     }
     if (code && code !== shown) {
       mask(code);
       shown = code; at = Date.now();
-      setSetting('wa_pair', JSON.stringify({ code, at }));
+      setSetting('wa_pair', JSON.stringify({ code, at, tail: phone.slice(-4) }));
       state('pairing');
     }
     await sleep(3000);

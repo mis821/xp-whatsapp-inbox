@@ -2076,8 +2076,9 @@
     if (c.code) {
       var code = String(c.code).replace(/^(\w{4})(\w{4})$/, '$1-$2');
       h += '<div style="font:700 30px/1.2 ui-monospace,Consolas,monospace;letter-spacing:4px;margin:8px 0">' + esc(code) + '</div>' +
+        (c.tail ? '<p class="hint" style="margin:0 0 6px">For the WhatsApp number ending in <b>' + esc(c.tail) + '</b>. It works only on the phone with that number.</p>' : '') +
         '<ol class="hint" style="padding-left:18px;margin:6px 0">' +
-        '<li>On the office phone, open <b>WhatsApp</b> → <b>Settings</b> (or ⋮) → <b>Linked devices</b> → <b>Link a device</b>.</li>' +
+        '<li>On that phone, open <b>WhatsApp</b> → <b>Settings</b> (or ⋮) → <b>Linked devices</b> → <b>Link a device</b>.</li>' +
         '<li>Tap <b>Link with phone number instead</b> (or tap the notification WhatsApp just sent).</li>' +
         '<li>Enter the code above. It changes after a few minutes; this page shows the current one.</li></ol>';
     }

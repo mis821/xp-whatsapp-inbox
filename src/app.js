@@ -2343,6 +2343,7 @@ export async function cloudRunner(env) {
   if (out.state === 'pairing' && pair && pair.code && Date.now() - Number(pair.at) < 10 * 60000 && Date.now() - out.at < 10 * 60000) {
     out.code = String(pair.code);
     out.codeAt = Number(pair.at);
+    out.tail = String(pair.tail || '');
   }
   return out;
 }

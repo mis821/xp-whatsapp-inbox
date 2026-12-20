@@ -38,6 +38,10 @@
 //                                            numbers (or the ones given) are found in ERP, which WhatsApp group each supplier's
 //                                            documents would be offered for, and whether WaSender accepts a PDF upload (a blank
 //                                            one-page PDF). Nothing is sent to anyone; the key is never printed.
+//   ACTION=erpjid NAME=check|apply TEXT='["S001088",…]' → each listed supplier's WhatsApp group JID (as linked on the dashboard,
+//                                            from the Supplier JID List) into ERP's Supplier field "WhatsApp JID". check only reads;
+//                                            apply writes, but never over another group's JID or a phone number. The log shows ERP
+//                                            codes and outcomes only, never a JID.
 import { execFileSync } from 'node:child_process';
 import { GREETINGS, greetingFor, parseRecoTask, findErpDocs, matchSupplierGroup, waUpload, MGMT_SOURCES, mgmtSources } from '../src/app.js';
 const MGMT_GROUP_TEST = /neeraj\s*sharma\s*x\s*mgmt/i;
@@ -564,6 +568,60 @@ if (ACTION === 'list') {
     '3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 72 72]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF');
   try { console.log('WA_UPLOAD ' + JSON.stringify({ ok: true, host: new URL(await waUpload(process.env, blank, 'application/pdf')).host })); }
   catch (e) { console.log('WA_UPLOAD ' + JSON.stringify({ ok: false, error: e.message.slice(0, 200) })); }
+} else if (ACTION === 'erpjid') {
+  // One group can serve several suppliers (same owner, several sites), so the same JID may go to several suppliers.
+  const token = String(process.env.ERP_API_TOKEN || '').trim();
+  if (!token) throw new Error('ERP_API_TOKEN is not set');
+  const mode = (process.env.NAME || 'check').trim();
+  if (mode !== 'check' && mode !== 'apply') throw new Error('NAME must be check or apply');
+  const codes = [...new Set(JSON.parse(process.env.TEXT || '[]').map(c => String(c).trim().toUpperCase()))];
+  if (!codes.length || codes.length > 250 || codes.some(c => !/^S{1,2}\d{6}$/.test(c))) throw new Error('TEXT must be a JSON list of 1 to 250 ERP supplier codes, such as ["S001295"]');
+  const linked = Object.fromEntries(d1('SELECT code, supplier, jid FROM supplier_groups WHERE code IN (' + codes.map(sql).join(', ') + ')').map(r => [r.code, r]));
+  const ERP = 'https://xpertpack.frappe.cloud/api/resource/Supplier';
+  const headers = { Authorization: 'token ' + token, 'Content-Type': 'application/json', Accept: 'application/json' };
+  const tail = jid => '…' + String(jid).replace(/@g\.us$/, '').slice(-4);
+  const results = [];
+  for (const code of codes) {
+    const g = linked[code];
+    if (!g) { results.push({ code, result: 'not linked on the dashboard' }); continue; }
+    // The supplier's ERP record: by its full name, else the one supplier whose name ends in the code.
+    let name = g.supplier, doc = null;
+    const res = await fetch(ERP + '/' + encodeURIComponent(name), { headers });
+    if (res.ok) doc = (await res.json()).data;
+    else {
+      const q = await fetch(ERP + '?fields=' + encodeURIComponent('["name"]') + '&filters=' + encodeURIComponent(JSON.stringify([['name', 'like', '%' + code]])) +
+        '&limit_page_length=3', { headers });
+      const hits = q.ok ? (await q.json()).data || [] : [];
+      if (hits.length === 1) {
+        name = hits[0].name;
+        const again = await fetch(ERP + '/' + encodeURIComponent(name), { headers });
+        if (again.ok) doc = (await again.json()).data;
+      }
+      if (!doc) { results.push({ code, result: hits.length > 1 ? 'more than one ERP supplier ends in this code' : 'not found in ERP' }); continue; }
+    }
+    const old = String(doc.custom_whatsapp_jid || '').trim();
+    const was = !old ? 'empty' : old === g.jid ? 'same' : /@g\.us$/.test(old) ? 'another group' : old.replace(/\D/g, '').length >= 10 ? 'a phone number' : 'a placeholder';
+    const row = { code, was, jid: tail(g.jid) };
+    if (was === 'same') row.result = 'already set';
+    else if (was === 'another group' || was === 'a phone number') row.result = 'left alone';
+    else if (mode === 'check') row.result = 'would set';
+    else {
+      const put = await fetch(ERP + '/' + encodeURIComponent(name), { method: 'PUT', headers, body: JSON.stringify({ custom_whatsapp_jid: g.jid }) });
+      const text = await put.text();
+      if (put.ok) {
+        let now = '';
+        try { now = String((JSON.parse(text).data || {}).custom_whatsapp_jid || ''); } catch (e) { now = ''; }
+        row.result = now === g.jid ? 'set' : 'saved, but ERP shows another value';
+      } else {
+        let why = text;
+        try { const j = JSON.parse(text); why = j.exception || j._server_messages || j.message || text; } catch (e) { why = text; }
+        row.result = 'refused (' + put.status + '): ' + String(why).replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').slice(0, 160);
+      }
+      await new Promise(r => setTimeout(r, 500));
+    }
+    results.push(row);
+  }
+  console.log('ERPJID_JSON ' + JSON.stringify(results));
 } else {
-  throw new Error('ACTION must be list, update, sessions, mgmt, tasksources, groupmsgs, followups, groups, grouplist, erplist, suppliergroups, rename, addmember, queueadd, removemember, checkmember, admins, groupadmins, invitelinks, status, send, greet or erpcheck');
+  throw new Error('ACTION must be list, update, sessions, mgmt, tasksources, groupmsgs, followups, groups, grouplist, erplist, suppliergroups, rename, addmember, queueadd, removemember, checkmember, admins, groupadmins, invitelinks, status, send, greet, erpcheck or erpjid');
 }

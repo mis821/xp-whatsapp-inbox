@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: list, update, sessions, mgmt, tasksources, groupmsgs, followups, groups, grouplist, erplist, suppliergroups, rename, addmember, queueadd, removemember, checkmember, admins, groupadmins, invitelinks, status, paircode, send, greet, erpcheck, erpjid or wagroups
+        description: list, update, sessions, mgmt, tasksources, groupmsgs, xppdigest, followups, groups, grouplist, erplist, suppliergroups, rename, addmember, queueadd, removemember, checkmember, admins, groupadmins, invitelinks, status, paircode, send, greet, erpcheck, erpjid or wagroups
         required: true
         default: list
       id:
@@ -33,7 +33,7 @@ on:
         description: Seconds between groups (addmember 8-120, default 8; send 10-120, default 20, or seconds/batch/break)
         required: false
       text:
-        description: Message text (send); document numbers, comma-separated (erpcheck, optional); public key (paircode)
+        description: Message text (send); document numbers, comma-separated (erpcheck, optional); public key (paircode, xppdigest)
         required: false
 
 # Long send runs wait for each other (never two sends at once); every other run goes straight ahead.

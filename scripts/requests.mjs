@@ -31,6 +31,8 @@
 //   ACTION=mgmt                            → the 🗂️ Mgmt Tasks the dashboard sees (messages from 8447731710 / 8383076593 in the
 //                                            management group), whether ERP has checked them, and the open POs they mention (read only)
 //   ACTION=groupmsgs GROUP='["name",…]' [TEXT=regex] → the stored messages of the groups whose names contain those words (read only)
+//   ACTION=xppdigest TEXT=<public key, PEM> [NAME=yyyy-mm-dd or yyyy-mm-dd..yyyy-mm-dd] → one IST day (default yesterday, at most
+//                                            8 days) of the XPP groups' messages, encrypted to that key; the public log shows counts only
 //   ACTION=tasksources                     → which chats and numbers the task system's messages come from, with samples (read only)
 //   ACTION=followups TEXT='[{"po","mr","supplier","approval","expected","notes"},…]'
 //                                          → load the follow-up sheet's remarks per PO (replaces the earlier ones), shown on 🗂️ Mgmt Tasks
@@ -48,13 +50,13 @@
 //                                            group count from the cloud WhatsApp Web, which lists every group and puts any the
 //                                            dashboard lacks into its chat list. NAME=web asks it for that count now (starts it).
 import { execFileSync } from 'node:child_process';
-import { GREETINGS, greetingFor, parseRecoTask, findErpDocs, matchSupplierGroup, waUpload, MGMT_SOURCES, mgmtSources } from '../src/app.js';
+import { GREETINGS, greetingFor, parseRecoTask, findErpDocs, matchSupplierGroup, waUpload, MGMT_SOURCES, mgmtSources, isNoise } from '../src/app.js';
 const MGMT_GROUP_TEST = /neeraj\s*sharma\s*x\s*mgmt/i;
 
 const STATUSES = ['asked', 'working', 'done', 'failed'];
 const sql = s => "'" + String(s).replace(/'/g, "''") + "'";
 function d1(command) {
-  const out = execFileSync('wrangler', ['d1', 'execute', 'xp_wa_inbox', '--remote', '--json', '--command', command], { encoding: 'utf8' });
+  const out = execFileSync('wrangler', ['d1', 'execute', 'xp_wa_inbox', '--remote', '--json', '--command', command], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
   const j = JSON.parse(out.slice(out.indexOf('[')));
   return (Array.isArray(j) ? j[0] : j).results || [];
 }
@@ -179,6 +181,40 @@ if (ACTION === 'list') {
       msgs: keep.slice(-300).map(r => ({ ist: new Date(r.t + 19800000).toISOString().slice(0, 16).replace('T', ' '), me: !!r.from_me,
         who: r.sender_name || r.sender_phone || '', type: r.type, text: String(r.text || '').slice(0, 1500) })) }));
   }
+} else if (ACTION === 'xppdigest') {
+  // One IST day (or up to 8 days) of messages from the XPP supplier groups, for the daily points sheet (read only).
+  // This log is public, so it shows counts only; the messages are encrypted to TEXT (a PEM public key):
+  // AES-256-GCM over the gzipped JSON, with the AES key, IV and tag encrypted by RSA-OAEP (sha256).
+  const { publicEncrypt, randomBytes, createCipheriv, constants } = await import('node:crypto');
+  const { gzipSync } = await import('node:zlib');
+  const key = String(process.env.TEXT || '').replace(/\\n/g, '\n');
+  if (!/BEGIN PUBLIC KEY/.test(key)) throw new Error('TEXT must be a PEM public key');
+  const IST = 19800000, dayMs = s => Date.parse(s + 'T00:00:00Z') - IST, isDay = s => /^\d{4}-\d{2}-\d{2}$/.test(s || '');
+  const [a, b] = String(process.env.NAME || '').split('..').map(s => s.trim());
+  const from = isDay(a) ? a : new Date(Date.now() + IST - 86400000).toISOString().slice(0, 10);
+  const to = isDay(b) ? b : from;
+  const start = dayMs(from), end = dayMs(to) + 86400000;
+  if (!(end > start) || end - start > 8 * 86400000) throw new Error('NAME must be yyyy-mm-dd or yyyy-mm-dd..yyyy-mm-dd (at most 8 days)');
+  const groups = d1("SELECT jid, name FROM chats WHERE kind = 'group' AND name IS NOT NULL").filter(g => /x[px]p/i.test(g.name));
+  const names = Object.fromEntries(groups.map(g => [g.jid, String(g.name).trim()]));
+  const rows = (groups.length ? d1('SELECT m.t, m.chat, m.from_me, m.sender_name, m.sender_phone, m.type, m.text, m.tag, f.reasons FROM messages m ' +
+    'LEFT JOIN flags f ON f.msg_id = m.id WHERE m.t >= ' + start + ' AND m.t < ' + end +
+    ' AND m.chat IN (SELECT value FROM json_each(' + sql(JSON.stringify(groups.map(g => g.jid))) + ')) ORDER BY m.t') : [])
+    .filter(r => !isNoise(Object.assign({ chat_name: names[r.chat] }, r)));
+  const byDay = {}, byHour = Array(24).fill(0);
+  rows.forEach(r => { const d = new Date(r.t + IST); byDay[d.toISOString().slice(0, 10)] = (byDay[d.toISOString().slice(0, 10)] || 0) + 1; byHour[d.getUTCHours()]++; });
+  console.log('XPPDIGEST_COUNTS ' + JSON.stringify({ from, to, groups: groups.length, active: new Set(rows.map(r => r.chat)).size, messages: rows.length, byDay, byHour }));
+  const msgs = rows.map(r => ({ ist: new Date(r.t + IST).toISOString().slice(0, 16).replace('T', ' '), group: names[r.chat], me: !!r.from_me,
+    who: r.from_me ? 'XP Purchase' : (r.sender_name || (r.sender_phone ? 'number ending ' + String(r.sender_phone).replace(/\D/g, '').slice(-4) : '')),
+    type: r.type || '', text: String(r.text || '').slice(0, 2000), tag: !!r.tag, flags: r.reasons || '' }));
+  const aesKey = randomBytes(32), iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', aesKey, iv);
+  const data = Buffer.concat([cipher.update(gzipSync(Buffer.from(JSON.stringify({ from, to, msgs })))), cipher.final()]);
+  const sealed = publicEncrypt({ key, padding: constants.RSA_PKCS1_OAEP_PADDING, oaepHash: 'sha256' }, Buffer.concat([aesKey, iv, cipher.getAuthTag()]));
+  console.log('XPPDIGEST_KEY ' + sealed.toString('base64'));
+  const b64 = data.toString('base64');
+  for (let i = 0; i < b64.length; i += 20000) console.log('XPPDIGEST_DATA ' + b64.slice(i, i + 20000));
+  console.log('XPPDIGEST_END ' + b64.length);
 } else if (ACTION === 'followups') {
   const rows = JSON.parse(process.env.TEXT || '[]');
   if (!Array.isArray(rows)) throw new Error('TEXT must be a JSON list of {po, mr, supplier, approval, expected, notes}');
@@ -648,5 +684,5 @@ if (ACTION === 'list') {
     console.log('WEB_GROUPS_REQUESTED ' + JSON.stringify({ cloud: await startCloudWeb() }));
   }
 } else {
-  throw new Error('ACTION must be list, update, sessions, mgmt, tasksources, groupmsgs, followups, groups, grouplist, erplist, suppliergroups, rename, addmember, queueadd, removemember, checkmember, admins, groupadmins, invitelinks, status, send, greet, erpcheck, erpjid or wagroups');
+  throw new Error('ACTION must be list, update, sessions, mgmt, tasksources, groupmsgs, xppdigest, followups, groups, grouplist, erplist, suppliergroups, rename, addmember, queueadd, removemember, checkmember, admins, groupadmins, invitelinks, status, send, greet, erpcheck, erpjid or wagroups');
 }

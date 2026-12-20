@@ -3,8 +3,7 @@
 # sending replies queued on the dashboard, and passing new messages to the dashboard.
 # It starts only when such work is waiting (checked every hour, and right after Claude queues adds),
 # and stops as soon as it is done. The first time, run it with mode "pair": the dashboard's ⚙️ Setup
-# then shows an 8-character code to enter on the office phone (Linked devices → Link a device →
-# Link with phone number instead).
+# then shows WhatsApp's QR code to scan with the office phone (Linked devices → Link a device).
 #
 # The login is kept between runs in GitHub's cache, encrypted with a key only this workflow can make
 # (the WA_SESSION_KEY secret if set, otherwise one derived from the CLOUDFLARE_API_TOKEN secret), so
@@ -21,6 +20,12 @@ on:
         default: run
         type: choice
         options: [run, pair]
+      method:
+        description: How to link (pair only) — qr = scan WhatsApp's QR code on the dashboard; code = type an 8-character code
+        required: false
+        default: qr
+        type: choice
+        options: [qr, code]
   schedule:
     - cron: '41 * * * *'
 
@@ -43,6 +48,7 @@ jobs:
       WASENDER_API_KEY: ${{ secrets.WASENDER_API_KEY }}
       WA_SESSION_KEY: ${{ secrets.WA_SESSION_KEY }}
       MODE: ${{ inputs.mode || 'run' }}
+      PAIR_METHOD: ${{ inputs.method || 'qr' }}
     steps:
       - name: Secrets present
         run: |

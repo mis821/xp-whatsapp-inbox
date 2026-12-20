@@ -2345,6 +2345,12 @@ export async function cloudRunner(env) {
     out.codeAt = Number(pair.at);
     out.tail = String(pair.tail || '');
   }
+  // A QR code changes about every 20 seconds; one older than a minute no longer links anything.
+  if (out.state === 'pairing' && pair && /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(String(pair.qr || '')) && Date.now() - Number(pair.at) < 60000) {
+    out.qr = String(pair.qr);
+    out.tail = String(pair.tail || '');
+  }
+  if (r.tail && !out.tail) out.tail = String(r.tail);
   return out;
 }
 
@@ -2369,6 +2375,7 @@ const RPC = {
   sendWaTaskToTeam: (env, a) => sendToTeam(env, a[0], a[1], a[2], a[3]),
   sendWaBriefNow: (env, a) => sendBrief(env, a[0] === 'morning' ? 'morning' : 'evening'),
   getWaSetup: (env, a, origin) => getSetup(env, origin),
+  getWaCloud: (env) => cloudRunner(env),
   setWaBriefs: async (env, a) => { await setSetting(env, 'briefs', a[0] ? 'on' : 'off'); return true; },
   syncWaNames: (env) => syncNames(env, true),
   // Security: auto-lock time and fingerprint sign-in (see the Login section)

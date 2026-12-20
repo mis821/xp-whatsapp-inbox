@@ -5,8 +5,9 @@
 //
 //   node scripts/wa-web-runner.mjs check   → is there work waiting? (writes go=true|false for the workflow)
 //   MODE=run  node scripts/wa-web-runner.mjs → open WhatsApp Web with the saved login, work, stop when done
-//   MODE=pair node scripts/wa-web-runner.mjs → the same, but first link this browser to the office phone
-//                                              with an 8-character code shown on the dashboard (⚙️ Setup)
+//   MODE=pair node scripts/wa-web-runner.mjs → the same, but first link this browser to the office phone:
+//                                              WhatsApp's QR code is shown on the dashboard (⚙️ Setup) to scan
+//                                              (PAIR_METHOD=code: an 8-character code to type instead)
 //
 // The repository is public, so its logs are too: only counts and states are printed. Never names,
 // numbers, message text, the pairing code, the dashboard address or its token.
@@ -20,6 +21,7 @@ const PROFILE = process.env.PROFILE_DIR || 'wa-profile';
 const CHROME = process.env.CHROME_PATH || undefined;
 const MAX_MIN = Math.min(Number(process.env.MAX_MINUTES) || 320, 330);
 const PAIR_MIN = Number(process.env.PAIR_MINUTES) || 60;
+const PAIR_METHOD = process.env.PAIR_METHOD === 'code' ? 'code' : 'qr';
 const KEEPALIVE_DAYS = 3;           // with nothing to do, still open once in this many days so the link stays fresh
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const sql = s => "'" + String(s).replace(/'/g, "''") + "'";
@@ -208,7 +210,64 @@ async function stillLinked() {
   return false;
 }
 
+// The office number as the dashboard knows it (settings.me, from WaSender): phone and LID digits.
+function officeIds() {
+  const me = getJson('me') || {};
+  return [me.pn, me.lid].filter(Boolean).map(x => String(x).split('@')[0].split(':')[0]).filter(x => /^\d{8,}$/.test(x));
+}
+const officeTail = () => { const me = getJson('me') || {}; return /@s\.whatsapp\.net$/.test(String(me.pn || '')) ? String(me.pn).split('@')[0].split(':')[0].slice(-4) : ''; };
+
+// Linking by QR code: WhatsApp's own QR, photographed from the page whenever it changes (about
+// every 20 seconds) and shown on the dashboard. When WhatsApp stops changing it and offers to
+// reload it, the reload is pressed.
+async function pairQr() {
+  const tail = officeTail(), until = Date.now() + PAIR_MIN * 60000;
+  let lastRef = '';
+  while (Date.now() < until) {
+    if (!(await wppReady())) { await sleep(3000); await injectWpp().catch(() => false); }
+    if (await authed()) {
+      setSetting('wa_pair', '');
+      state('linked');
+      return true;
+    }
+    await page.evaluate(() => {
+      const b = [...document.querySelectorAll('button, [role=button]')].find(x => /reload|refresh/i.test((x.textContent || '') + ' ' + (x.getAttribute('aria-label') || '')));
+      if (b && !document.querySelector('[data-ref] canvas')) b.click();
+    }).catch(() => {});
+    const ref = await page.evaluate(() => { const e = document.querySelector('[data-ref]'); return e ? e.getAttribute('data-ref') || '' : ''; }).catch(() => '');
+    if (ref && ref !== lastRef) {
+      const png = await page.locator('[data-ref] canvas').first().screenshot({ timeout: 10000 }).catch(() => null);
+      if (png) {
+        lastRef = ref;
+        setSetting('wa_pair', JSON.stringify({ qr: 'data:image/png;base64,' + png.toString('base64'), at: Date.now(), tail }));
+        state('pairing');
+      }
+    }
+    await sleep(1500);
+  }
+  setSetting('wa_pair', '');
+  return false;
+}
+
+// After linking: it must be the office number, or this browser would add people and pass on
+// messages as someone else. A different number is unlinked again straight away.
+async function rightNumber() {
+  const want = officeIds();
+  if (!want.length) return true;
+  const mine = await page.evaluate(() => {
+    const out = [];
+    for (const f of ['getMyUserWid', 'getMyUserLid', 'getMyUserId']) {
+      try { const w = WPP.conn[f] && WPP.conn[f](); if (w) out.push(String(w._serialized || w.toString())); } catch (e) { /* not in this version */ }
+    }
+    return out;
+  }).catch(() => []);
+  const nums = mine.map(x => x.split('@')[0].split(':')[0]).filter(Boolean);
+  if (!nums.length) return true;   // cannot tell: carry on
+  return nums.some(n => want.includes(n));
+}
+
 async function pair() {
+  if (PAIR_METHOD === 'qr') return pairQr();
   // The office number: the one the dashboard knows as its own (settings.me), else the number
   // WaSender is linked to.
   let phone = String(process.env.PAIR_PHONE || '').replace(/\D/g, '');
@@ -310,6 +369,13 @@ try {
       state('needs-pairing');
       console.log('::warning::The code was not entered on the office phone in time.');
     }
+  }
+  if (linked && !(await rightNumber())) {
+    linked = false;
+    state('wrong-number', { tail: officeTail() });
+    console.log('::warning::This browser was linked to a different WhatsApp number than the office number, so it was unlinked again.');
+    await page.evaluate(() => WPP.conn.logout()).catch(() => {});
+    await sleep(5000);
   }
   if (linked) {
     loggedIn = true;

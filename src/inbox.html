@@ -2059,7 +2059,7 @@
   // WhatsApp Web on GitHub: does the adds and queued replies while this computer is off.
   var setupTimer = null;
   function cloudCard(c) {
-    var h = '<div class="card"><h3>☁️ WhatsApp Web on GitHub (works while this computer is off)</h3>';
+    var h = '<div class="card" id="cloudCard"><h3>☁️ WhatsApp Web on GitHub (works while this computer is off)</h3>';
     if (!c) return h + '<p class="hint" style="margin-top:0">Not linked yet. Claude will start the linking and show a code here.</p></div>';
     var when = c.at ? fmtTime(c.at) : '';
     var line = {
@@ -2070,9 +2070,19 @@
       done: '<b style="color:var(--green)">✓ Linked</b> · last run finished ' + when,
       'needs-pairing': '<b style="color:var(--red)">Not linked to the office phone.</b> Claude will start the linking again and show a new code here.',
       'logged-out': '<b style="color:var(--red)">The office phone removed this linked device.</b> It needs linking again.',
+      'wrong-number': '<b style="color:var(--red)">It was linked to a different WhatsApp number</b>, so it was unlinked again. Please link it with the office phone' +
+        (c.tail ? ' (number ending in ' + esc(c.tail) + ')' : '') + '.',
       error: '<b style="color:var(--red)">The last run stopped with an error</b> (' + when + '). It tries again within the hour.'
     }[c.state] || esc(c.state);
     h += '<p class="hint" style="margin-top:0">Status: ' + line + '</p>';
+    if (c.qr) {
+      h += '<img src="' + esc(c.qr) + '" width="228" height="228" alt="WhatsApp QR code" style="display:block;margin:8px 0;image-rendering:pixelated;border:8px solid #fff">' +
+        '<ol class="hint" style="padding-left:18px;margin:6px 0">' +
+        '<li>On the office phone' + (c.tail ? ' (WhatsApp number ending in <b>' + esc(c.tail) + '</b>)' : '') + ', open <b>WhatsApp</b> → <b>Settings</b> (or ⋮) → <b>Linked devices</b> → <b>Link a device</b>.</li>' +
+        '<li>Point the phone at this QR code. It changes every 20 seconds; this page always shows the current one.</li></ol>';
+    } else if (c.state === 'pairing' && !c.code) {
+      h += '<p class="hint">Getting the QR code from WhatsApp…</p>';
+    }
     if (c.code) {
       var code = String(c.code).replace(/^(\w{4})(\w{4})$/, '$1-$2');
       h += '<div style="font:700 30px/1.2 ui-monospace,Consolas,monospace;letter-spacing:4px;margin:8px 0">' + esc(code) + '</div>' +
@@ -2086,13 +2096,25 @@
     h += '<p class="hint">It starts by itself when numbers are waiting to be added to groups, adds them one every few minutes, and then stops.</p>';
     return h + '</div>';
   }
+  // While it waits to be linked, only this card is refreshed, every 4 seconds (the QR changes every 20).
+  function watchCloud(c) {
+    clearTimeout(setupTimer);
+    if (!c || ['pairing', 'starting', 'linked'].indexOf(c.state) < 0) return;
+    setupTimer = setTimeout(function () {
+      var card = $('cloudCard');
+      if (!card || card.offsetParent === null) return;
+      rpc('getWaCloud', [], function (n) {
+        var cur = $('cloudCard');
+        if (cur) cur.outerHTML = cloudCard(n);
+        watchCloud(n);
+      }, function () { watchCloud(c); });
+    }, 4000);
+  }
   function renderSetup(s) {
     var ok = s.status === 'connected';
     var webOk = s.webSync && (Date.now() - s.webSync) < 6 * 3600000;
     clearTimeout(setupTimer);
-    if (s.cloud && (s.cloud.state === 'pairing' || s.cloud.state === 'starting' || s.cloud.state === 'linked')) {
-      setupTimer = setTimeout(function () { if ($('setup') && $('setup').offsetParent !== null) loadSetup(); }, 15000);
-    }
+    watchCloud(s.cloud);
     $('setup').innerHTML = cloudCard(s.cloud) +
       '<div class="card"><h3>1. Messages from WhatsApp Web (Chrome)</h3>' +
       '<p class="hint" style="margin-top:0">Status: ' + (s.webSync ? (webOk ? '<b style="color:var(--green)">✓ running</b>' : '<b style="color:var(--amber)">last seen ' + fmtTime(s.webSync) + '</b> — is the WhatsApp Web tab open?')

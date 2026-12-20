@@ -42,6 +42,9 @@
 //                                            from the Supplier JID List) into ERP's Supplier field "WhatsApp JID". check only reads;
 //                                            apply writes, but never over another group's JID or a phone number. The log shows ERP
 //                                            codes and outcomes only, never a JID.
+//   ACTION=wagroups                        → WhatsApp's own live group list (from WaSender, not the dashboard's copy) next to
+//                                            the dashboard's: counts, every live JID, and names only for the groups the dashboard
+//                                            lacks, has without a name, or has under another name (read only)
 import { execFileSync } from 'node:child_process';
 import { GREETINGS, greetingFor, parseRecoTask, findErpDocs, matchSupplierGroup, waUpload, MGMT_SOURCES, mgmtSources } from '../src/app.js';
 const MGMT_GROUP_TEST = /neeraj\s*sharma\s*x\s*mgmt/i;
@@ -622,6 +625,19 @@ if (ACTION === 'list') {
     results.push(row);
   }
   console.log('ERPJID_JSON ' + JSON.stringify(results));
+} else if (ACTION === 'wagroups') {
+  const live = (await wa('GET', '/groups') || []).filter(g => g && g.id)
+    .map(g => ({ jid: String(g.id), name: String(g.name || g.subject || '').trim() }));
+  const dash = Object.fromEntries(d1("SELECT jid, name FROM chats WHERE kind = 'group'").map(c => [c.jid, c.name == null ? '' : String(c.name).trim()]));
+  const liveSet = new Set(live.map(g => g.jid));
+  console.log('WAGROUPS_JSON ' + JSON.stringify({
+    live: live.length, dashboard: Object.keys(dash).length, dashboardNamed: Object.values(dash).filter(Boolean).length,
+    notOnDashboard: live.filter(g => !(g.jid in dash)).map(g => [g.jid, g.name]),
+    unnamedOnDashboard: live.filter(g => g.jid in dash && !dash[g.jid]).map(g => [g.jid, g.name]),
+    renamed: live.filter(g => dash[g.jid] && g.name && dash[g.jid] !== g.name).map(g => [g.jid, dash[g.jid], g.name]),
+    notInWhatsApp: Object.keys(dash).filter(j => !liveSet.has(j)).length,
+  }));
+  for (let i = 0; i < live.length; i += 150) console.log('WAGROUPS_JIDS ' + JSON.stringify(live.slice(i, i + 150).map(g => g.jid)));
 } else {
-  throw new Error('ACTION must be list, update, sessions, mgmt, tasksources, groupmsgs, followups, groups, grouplist, erplist, suppliergroups, rename, addmember, queueadd, removemember, checkmember, admins, groupadmins, invitelinks, status, send, greet, erpcheck or erpjid');
+  throw new Error('ACTION must be list, update, sessions, mgmt, tasksources, groupmsgs, followups, groups, grouplist, erplist, suppliergroups, rename, addmember, queueadd, removemember, checkmember, admins, groupadmins, invitelinks, status, send, greet, erpcheck, erpjid or wagroups');
 }

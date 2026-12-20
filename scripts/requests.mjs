@@ -42,9 +42,11 @@
 //                                            from the Supplier JID List) into ERP's Supplier field "WhatsApp JID". check only reads;
 //                                            apply writes, but never over another group's JID or a phone number. The log shows ERP
 //                                            codes and outcomes only, never a JID.
-//   ACTION=wagroups                        → WhatsApp's own live group list (from WaSender, not the dashboard's copy) next to
+//   ACTION=wagroups [NAME=web]             → WhatsApp's own live group list (from WaSender, not the dashboard's copy) next to
 //                                            the dashboard's: counts, every live JID, and names only for the groups the dashboard
-//                                            lacks, has without a name, or has under another name (read only)
+//                                            lacks, has without a name, or has under another name (read only). Also the last
+//                                            group count from the cloud WhatsApp Web, which lists every group and puts any the
+//                                            dashboard lacks into its chat list. NAME=web asks it for that count now (starts it).
 import { execFileSync } from 'node:child_process';
 import { GREETINGS, greetingFor, parseRecoTask, findErpDocs, matchSupplierGroup, waUpload, MGMT_SOURCES, mgmtSources } from '../src/app.js';
 const MGMT_GROUP_TEST = /neeraj\s*sharma\s*x\s*mgmt/i;
@@ -638,6 +640,13 @@ if (ACTION === 'list') {
     notInWhatsApp: Object.keys(dash).filter(j => !liveSet.has(j)).length,
   }));
   for (let i = 0; i < live.length; i += 150) console.log('WAGROUPS_JIDS ' + JSON.stringify(live.slice(i, i + 150).map(g => g.jid)));
+  let web = null;
+  try { web = JSON.parse((d1("SELECT v FROM settings WHERE k = 'web_groups'")[0] || {}).v || 'null'); } catch (e) { web = null; }
+  console.log('WEB_GROUPS_JSON ' + JSON.stringify(web ? { at: new Date(web.at).toISOString(), total: web.total, left: web.left || [], added: web.added || [] } : null));
+  if ((process.env.NAME || '').trim() === 'web') {
+    d1("INSERT INTO settings (k, v) VALUES ('web_groups_wanted', " + sql(String(Date.now())) + ") ON CONFLICT(k) DO UPDATE SET v = excluded.v");
+    console.log('WEB_GROUPS_REQUESTED ' + JSON.stringify({ cloud: await startCloudWeb() }));
+  }
 } else {
   throw new Error('ACTION must be list, update, sessions, mgmt, tasksources, groupmsgs, followups, groups, grouplist, erplist, suppliergroups, rename, addmember, queueadd, removemember, checkmember, admins, groupadmins, invitelinks, status, send, greet, erpcheck, erpjid or wagroups');
 }

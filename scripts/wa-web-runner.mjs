@@ -64,6 +64,7 @@ if (process.argv[2] === 'check') {
   else if (prev.state === 'needs-pairing' || prev.state === 'logged-out') why = 'not linked to the office phone (run with mode pair)';
   else if (!prev.state) why = 'never linked (run with mode pair)';
   else if (w.adds || w.other) { go = true; why = 'work waiting'; }
+  else if (getSetting('web_groups_wanted')) { go = true; why = 'group list requested'; }
   else if (Date.now() - (Number(prev.okAt) || 0) > KEEPALIVE_DAYS * DAY && Date.now() - (Number(prev.at) || 0) > DAY) {
     go = true; why = 'keep-alive'; output('keepalive', 'true');
   }
@@ -353,6 +354,33 @@ async function startCore() {
   await page.addScriptTag({ content: core });
 }
 
+// Every group WhatsApp Web has for the office number goes into the dashboard's chat list, so that list
+// (and the Supplier sheet built from it) misses none: WaSender only lists groups active since it was
+// last linked. Read only on WhatsApp's side. The log shows counts only.
+async function groupCensus() {
+  try { setSetting('web_groups_wanted', ''); } catch (e) { /* asked once; a failure here only means one more start */ }
+  try {
+    const list = await page.evaluate(async () => {
+      const id = w => !w ? '' : String(typeof w === 'string' ? w : (w._serialized || (w.toString ? w.toString() : '')));
+      let chats = [];
+      try { chats = await WPP.chat.list({ onlyGroups: true }); } catch (e) { chats = []; }
+      return chats.map(c => ({ jid: id(c.id), left: !!c.isReadOnly,
+        name: String(c.formattedTitle || c.name || (c.groupMetadata && c.groupMetadata.subject) || '').trim().slice(0, 200) }))
+        .filter(g => /@g\.us$/.test(g.jid));
+    });
+    if (!list.length) { log('groups: WhatsApp Web listed none'); return; }
+    const before = new Set(d1("SELECT jid FROM chats WHERE kind = 'group'").map(r => r.jid));
+    const named = list.filter(g => g.name);
+    for (let i = 0; i < named.length; i += 100) {
+      d1('INSERT INTO chats (jid, name, kind) VALUES ' + named.slice(i, i + 100).map(g => `(${sql(g.jid)}, ${sql(g.name)}, 'group')`).join(', ') +
+        ' ON CONFLICT(jid) DO UPDATE SET name = excluded.name');
+    }
+    setSetting('web_groups', JSON.stringify({ at: Date.now(), total: list.length, left: list.filter(g => g.left).map(g => g.jid),
+      added: list.filter(g => !before.has(g.jid)).map(g => g.jid) }));
+    log(`groups: ${list.length} in WhatsApp Web, ${list.filter(g => !before.has(g.jid)).length} new to the dashboard, ${list.filter(g => g.left).length} no longer a member`);
+  } catch (e) { log('groups: not listed (' + String(e && e.message || e).replace(/\d{6,}/g, '…').slice(0, 80) + ')'); }
+}
+
 try {
   state('starting');
   if (!(await loadWhatsApp())) throw new Error('WA-JS did not start in WhatsApp Web');
@@ -381,6 +409,7 @@ try {
     loggedIn = true;
     state('working');
     await startCore();
+    await groupCensus();
     const started = Date.now();
     const keepalive = process.env.KEEPALIVE === 'true';
     let idle = 0, last = '';

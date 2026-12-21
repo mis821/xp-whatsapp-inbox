@@ -34,8 +34,9 @@
 //   ACTION=mgmt                            → the 🗂️ Mgmt Tasks the dashboard sees (messages from 8447731710 / 8383076593 in the
 //                                            management group), whether ERP has checked them, and the open POs they mention (read only)
 //   ACTION=groupmsgs GROUP='["name",…]' [TEXT=regex] → the stored messages of the groups whose names contain those words (read only)
-//   ACTION=xppdigest TEXT=<public key, PEM> [NAME=yyyy-mm-dd or yyyy-mm-dd..yyyy-mm-dd] → one IST day (default yesterday, at most
-//                                            8 days) of the XPP groups' messages, encrypted to that key; the public log shows counts only
+//   ACTION=xppdigest TEXT=<public key, PEM> [NAME=yyyy-mm-dd or yyyy-mm-dd..yyyy-mm-dd] [GROUP='["*"]' or '["<jid>",…]']
+//                                          → one IST day (default yesterday, at most 8 days) of the XPP groups' messages (GROUP:
+//                                            every group, or these groups as well), encrypted to that key; the public log shows counts only
 //   ACTION=tasksources                     → which chats and numbers the task system's messages come from, with samples (read only)
 //   ACTION=followups TEXT='[{"po","mr","supplier","approval","expected","notes"},…]'
 //                                          → load the follow-up sheet's remarks per PO (replaces the earlier ones), shown on 🗂️ Mgmt Tasks
@@ -198,7 +199,10 @@ if (ACTION === 'list') {
   const to = isDay(b) ? b : from;
   const start = dayMs(from), end = dayMs(to) + 86400000;
   if (!(end > start) || end - start > 8 * 86400000) throw new Error('NAME must be yyyy-mm-dd or yyyy-mm-dd..yyyy-mm-dd (at most 8 days)');
-  const groups = d1("SELECT jid, name FROM chats WHERE kind = 'group' AND name IS NOT NULL").filter(g => /x[px]p/i.test(g.name));
+  // GROUP (optional): '["*"]' for every group, or a list of group JIDs to read besides the XPP groups.
+  const extra = JSON.parse(process.env.GROUP || '[]').map(s => String(s).trim());
+  const groups = d1("SELECT jid, name FROM chats WHERE kind = 'group' AND name IS NOT NULL")
+    .filter(g => extra.includes('*') || /x[px]p/i.test(g.name) || extra.includes(g.jid));
   const names = Object.fromEntries(groups.map(g => [g.jid, String(g.name).trim()]));
   const rows = (groups.length ? d1('SELECT m.t, m.chat, m.from_me, m.sender_name, m.sender_phone, m.type, m.text, m.tag, f.reasons FROM messages m ' +
     'LEFT JOIN flags f ON f.msg_id = m.id WHERE m.t >= ' + start + ' AND m.t < ' + end +

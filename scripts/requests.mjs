@@ -28,6 +28,9 @@
 //   ACTION=send GROUP='["name",…]' | PHONE=… TEXT=… [NAME=image URL] [PAUSE=seconds or seconds/batch/break]
 //                                          → send one message (or image + caption) to each listed group, or to one number;
 //                                            with a batch, up to 300 groups in one run (send runs queue one after another)
+//   ACTION=sendeach TEXT='{"template":"… {link} …","items":[["<jid>@g.us","https://…"],…]}' [PAUSE=min-max seconds]
+//                                          → a different message to each group ({link} replaced by that group's link), one group
+//                                            every 2-3 minutes by default; the public log shows positions and outcomes only
 //   ACTION=mgmt                            → the 🗂️ Mgmt Tasks the dashboard sees (messages from 8447731710 / 8383076593 in the
 //                                            management group), whether ERP has checked them, and the open POs they mention (read only)
 //   ACTION=groupmsgs GROUP='["name",…]' [TEXT=regex] → the stored messages of the groups whose names contain those words (read only)
@@ -446,6 +449,50 @@ if (ACTION === 'list') {
     }
   }
   console.log('SEND_JSON ' + JSON.stringify(results));
+} else if (ACTION === 'sendeach') {
+  // A different message to each group (e.g. each supplier's own upload link), one group every 2-3 minutes.
+  // TEXT='{"template":"… {link} …","items":[["<jid>@g.us","https://…"],…]}'  PAUSE='min-max' seconds (default 120-180).
+  // The workflow keeps TEXT out of this step's env and masks it, and this log shows only each item's position and
+  // outcome, never a group, a JID, a link or the text (the repository is public).
+  const { readFileSync } = await import('node:fs');
+  let raw = process.env.TEXT || '';
+  if (!raw && process.env.GITHUB_EVENT_PATH) raw = String((JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')).inputs || {}).text || '');
+  let spec;
+  try { spec = JSON.parse(raw); } catch (e) { throw new Error('TEXT must be JSON: {"template","items"}'); }
+  const template = String(spec.template || '');
+  const items = Array.isArray(spec.items) ? spec.items : [];
+  if (!template.includes('{link}') || template.length > 3000) throw new Error('The template must contain {link} and be at most 3000 characters');
+  if (!items.length || items.length > 150) throw new Error('items must list 1 to 150 groups');
+  items.forEach((it, i) => {
+    if (!Array.isArray(it) || !/^[\d-]+@g\.us$/.test(String(it[0]))) throw new Error('Item ' + (i + 1) + ' is not a group JID');
+    if (!/^https:\/\/\S+$/.test(String(it[1]))) throw new Error('Item ' + (i + 1) + ': the link must be an https address');
+  });
+  if (new Set(items.map(it => it[0])).size !== items.length) throw new Error('A group is listed twice');
+  const [lo, hi] = String(process.env.PAUSE || '').split('-').map(Number);
+  const min = Math.min(Math.max(lo || 120, 60), 600), max = Math.min(Math.max(hi || lo || 180, min), 600);
+  if (items.length * (min + max) / 2 > 320 * 60) throw new Error('Too many groups for one run at this pause; split the list');
+  const pause = ms => new Promise(r => setTimeout(r, ms));
+  const scrub = s => String(s).replace(/https?:\/\/\S+/g, '<link>').replace(/\S+@\S+/g, '<id>').replace(/\d{7,}/g, '<id>').slice(0, 120);
+  const ok = [], failed = [];
+  console.log('SENDEACH ' + items.length + ' groups, ' + min + '-' + max + ' seconds apart');
+  for (let i = 0; i < items.length; i++) {
+    const [jid, link] = items[i], n = i + 1;
+    try {
+      // WaSender's account protection allows one message every 5 seconds; wait and try again when it says so.
+      for (let attempt = 0; ; attempt++) {
+        try { await wa('POST', '/send-message', { to: jid, text: template.split('{link}').join(link) }); break; }
+        catch (e) { if (/ 429:/.test(e.message) && attempt < 4) { await pause(8000); continue; } throw e; }
+      }
+      ok.push(n);
+      console.log(n + '/' + items.length + ' sent');
+    } catch (e) {
+      if (offline(e)) { console.log('SENDEACH_JSON ' + JSON.stringify({ ok, failed, stoppedAt: n })); throw new Error('WhatsApp is not connected; stopped at item ' + n); }
+      failed.push(n);
+      console.log(n + '/' + items.length + ' failed: ' + scrub(e.message));
+    }
+    if (n < items.length) await pause((min + Math.random() * (max - min)) * 1000);
+  }
+  console.log('SENDEACH_JSON ' + JSON.stringify({ ok, failed }));
 } else if (ACTION === 'greet') {
   const from = Math.min(...GREETINGS.map(g => g.from)), until = Math.max(...GREETINGS.map(g => g.until));
   const rows = d1(`SELECT id, t, chat, is_group, from_me, sender_phone, sender_name, text FROM messages WHERE is_group = 0 AND from_me = 0 AND t >= ${from} AND t < ${until} AND IFNULL(text, '') <> '' ORDER BY t`);

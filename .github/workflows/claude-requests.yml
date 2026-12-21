@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: list, update, sessions, mgmt, tasksources, groupmsgs, xppdigest, followups, groups, grouplist, erplist, suppliergroups, rename, addmember, queueadd, removemember, checkmember, admins, groupadmins, invitelinks, status, paircode, send, greet, erpcheck, erpjid or wagroups
+        description: list, update, sessions, mgmt, tasksources, groupmsgs, xppdigest, followups, groups, grouplist, erplist, suppliergroups, rename, addmember, queueadd, removemember, checkmember, admins, groupadmins, invitelinks, status, paircode, send, sendeach, greet, erpcheck, erpjid or wagroups
         required: true
         default: list
       id:
@@ -30,15 +30,15 @@ on:
         description: Number with country code (addmember, removemember, checkmember, send)
         required: false
       pause:
-        description: Seconds between groups (addmember 8-120, default 8; send 10-120, default 20, or seconds/batch/break)
+        description: Seconds between groups (addmember 8-120, default 8; send 10-120, default 20, or seconds/batch/break; sendeach min-max, default 120-180)
         required: false
       text:
-        description: Message text (send); document numbers, comma-separated (erpcheck, optional); public key (paircode, xppdigest)
+        description: Message text (send); JSON {template, items} (sendeach, kept out of the log); document numbers, comma-separated (erpcheck, optional); public key (paircode, xppdigest)
         required: false
 
 # Long send runs wait for each other (never two sends at once); every other run goes straight ahead.
 concurrency:
-  group: ${{ inputs.action == 'send' && 'claude-send' || format('run-{0}', github.run_id) }}
+  group: ${{ (inputs.action == 'send' || inputs.action == 'sendeach') && 'claude-send' || format('run-{0}', github.run_id) }}
   cancel-in-progress: false
 
 # queueadd starts the cloud WhatsApp Web workflow (wa-web.yml) straight away.
@@ -70,6 +70,17 @@ jobs:
             });')
           test -n "$id" || { echo "::error::Database xp_wa_inbox not found"; exit 1; }
           sed -i "s/__D1_DATABASE_ID__/$id/" wrangler.toml
+      # sendeach: each group's own link is in TEXT, and this repository's logs are public. Mask every part of it
+      # before anything could print it; the Requests step reads it from the event file instead of its env.
+      - name: Keep the message list out of the log
+        if: inputs.action == 'sendeach'
+        run: |
+          node -e '
+            const e = JSON.parse(require("fs").readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"));
+            const t = String((e.inputs || {}).text || "");
+            const parts = new Set([t, ...t.split(/\r?\n/), ...(t.match(/https?:\/\/[^\s"\\]+/g) || []), ...(t.match(/[\d-]+@g\.us/g) || [])]);
+            for (const p of parts) if (p.trim().length > 6) console.log("::add-mask::" + p);
+          '
       - name: Requests
         env:
           ACTION: ${{ inputs.action }}
@@ -81,6 +92,6 @@ jobs:
           NAME: ${{ inputs.name }}
           PHONE: ${{ inputs.phone }}
           PAUSE: ${{ inputs.pause }}
-          TEXT: ${{ inputs.text }}
+          TEXT: ${{ inputs.action != 'sendeach' && inputs.text || '' }}
           GH_TOKEN: ${{ github.token }}
         run: node scripts/requests.mjs

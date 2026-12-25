@@ -51,6 +51,8 @@
 //   ACTION=erpjid NAME=contact TEXT='[["S001088","<mobile>","<email>"],…]' → as apply, and the supplier's Mobile No and Email ID
 //                                            saved with the JID, each only where ERP has none (ERP refuses changes to a supplier
 //                                            without them). TEXT is kept out of the log; the log never shows a mobile or email.
+//                                            TEXT='{"items":[…],"key":"<PEM public key>"}' also prints ERP's refusal messages,
+//                                            encrypted to that key (ERPJID_KEY/DATA/END, as xppdigest).
 //   ACTION=wagroups [NAME=web]             → WhatsApp's own live group list (from WaSender, not the dashboard's copy) next to
 //                                            the dashboard's: counts, every live JID, and names only for the groups the dashboard
 //                                            lacks, has without a name, or has under another name (read only). Also the last
@@ -680,8 +682,16 @@ if (ACTION === 'list') {
   }
   let list;
   try { list = JSON.parse(raw || '[]'); } catch (e) { throw new Error('TEXT must be JSON'); }
+  // contact can also take {"items": [...], "key": "<PEM public key>"}: ERP's full refusal messages (they name the supplier)
+  // are then printed encrypted to that key, as xppdigest does, so the reason can be read without showing it here.
+  let pem = '';
+  if (mode === 'contact' && list && !Array.isArray(list) && typeof list === 'object') {
+    pem = String(list.key || '').replace(/\\n/g, '\n');
+    if (!/BEGIN PUBLIC KEY/.test(pem)) throw new Error('key must be a PEM public key');
+    list = list.items;
+  }
   if (!Array.isArray(list)) throw new Error('TEXT must be a JSON list');
-  const contact = {};
+  const contact = {}, refusals = [];
   if (mode === 'contact') {
     list = list.map((it, i) => {
       if (!Array.isArray(it) || it.length !== 3) throw new Error('Item ' + (i + 1) + ' must be [code, mobile, email]');
@@ -753,6 +763,11 @@ if (ACTION === 'list') {
           const type = (why.match(/frappe\.exceptions\.(\w+)/) || [])[1] || 'error';
           const fields = (why.match(/\]:\s*([a-z0-9_]+(?:\s*,\s*[a-z0-9_]+)*)\s*$/) || [])[1] || '';
           row.result = 'refused (' + put.status + '): ' + type + (fields ? ' (' + fields.replace(/\s+/g, '') + ')' : '');
+          if (pem) {
+            let full = text;
+            try { const j = JSON.parse(text); full = [j.exception, j._server_messages, j.message].filter(Boolean).join(' | '); } catch (e) { full = text; }
+            refusals.push({ code, message: String(full).replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').slice(0, 2000) });
+          }
         }
         await new Promise(r => setTimeout(r, 500));
       }
@@ -763,6 +778,19 @@ if (ACTION === 'list') {
     }
   }
   console.log('ERPJID_JSON ' + JSON.stringify(results));
+  if (pem && refusals.length) {
+    // The same sealing as xppdigest: AES-256-GCM over the gzipped JSON; key, IV and tag encrypted by RSA-OAEP (sha256).
+    const { publicEncrypt, randomBytes, createCipheriv, constants } = await import('node:crypto');
+    const { gzipSync } = await import('node:zlib');
+    const aesKey = randomBytes(32), iv = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', aesKey, iv);
+    const data = Buffer.concat([cipher.update(gzipSync(Buffer.from(JSON.stringify(refusals)))), cipher.final()]);
+    const sealed = publicEncrypt({ key: pem, padding: constants.RSA_PKCS1_OAEP_PADDING, oaepHash: 'sha256' }, Buffer.concat([aesKey, iv, cipher.getAuthTag()]));
+    console.log('ERPJID_KEY ' + sealed.toString('base64'));
+    const b64 = data.toString('base64');
+    for (let i = 0; i < b64.length; i += 20000) console.log('ERPJID_DATA ' + b64.slice(i, i + 20000));
+    console.log('ERPJID_END ' + b64.length);
+  }
 } else if (ACTION === 'wagroups') {
   const live = (await wa('GET', '/groups') || []).filter(g => g && g.id)
     .map(g => ({ jid: String(g.id), name: String(g.name || g.subject || '').trim() }));

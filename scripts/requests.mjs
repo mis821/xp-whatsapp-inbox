@@ -48,6 +48,9 @@
 //                                            from the Supplier JID List) into ERP's Supplier field "WhatsApp JID". check only reads;
 //                                            apply writes, but never over another group's JID or a phone number. The log shows ERP
 //                                            codes and outcomes only, never a JID.
+//   ACTION=erpjid NAME=contact TEXT='[["S001088","<mobile>","<email>"],…]' → as apply, and the supplier's Mobile No and Email ID
+//                                            saved with the JID, each only where ERP has none (ERP refuses changes to a supplier
+//                                            without them). TEXT is kept out of the log; the log never shows a mobile or email.
 //   ACTION=wagroups [NAME=web]             → WhatsApp's own live group list (from WaSender, not the dashboard's copy) next to
 //                                            the dashboard's: counts, every live JID, and names only for the groups the dashboard
 //                                            lacks, has without a name, or has under another name (read only). Also the last
@@ -662,61 +665,102 @@ if (ACTION === 'list') {
   catch (e) { console.log('WA_UPLOAD ' + JSON.stringify({ ok: false, error: e.message.slice(0, 200) })); }
 } else if (ACTION === 'erpjid') {
   // One group can serve several suppliers (same owner, several sites), so the same JID may go to several suppliers.
+  // contact: ERP refuses any change to a supplier without Mobile No and Email ID, so this mode saves the supplier's
+  // mobile and email (from the Supplier JID List) together with the JID, each only where ERP has none; ERP then makes
+  // the supplier's primary contact from them. The repository is public: the workflow keeps that TEXT out of this
+  // step's env and masks it, and this log shows ERP codes, which fields were set and outcomes, never a value.
   const token = String(process.env.ERP_API_TOKEN || '').trim();
   if (!token) throw new Error('ERP_API_TOKEN is not set');
   const mode = (process.env.NAME || 'check').trim();
-  if (mode !== 'check' && mode !== 'apply') throw new Error('NAME must be check or apply');
-  const codes = [...new Set(JSON.parse(process.env.TEXT || '[]').map(c => String(c).trim().toUpperCase()))];
-  if (!codes.length || codes.length > 250 || codes.some(c => !/^S{1,2}\d{6}$/.test(c))) throw new Error('TEXT must be a JSON list of 1 to 250 ERP supplier codes, such as ["S001295"]');
+  if (mode !== 'check' && mode !== 'apply' && mode !== 'contact') throw new Error('NAME must be check, apply or contact');
+  let raw = process.env.TEXT || '';
+  if (!raw && process.env.GITHUB_EVENT_PATH) {
+    const { readFileSync } = await import('node:fs');
+    raw = String((JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')).inputs || {}).text || '');
+  }
+  let list;
+  try { list = JSON.parse(raw || '[]'); } catch (e) { throw new Error('TEXT must be JSON'); }
+  if (!Array.isArray(list)) throw new Error('TEXT must be a JSON list');
+  const contact = {};
+  if (mode === 'contact') {
+    list = list.map((it, i) => {
+      if (!Array.isArray(it) || it.length !== 3) throw new Error('Item ' + (i + 1) + ' must be [code, mobile, email]');
+      const [c, m, e] = it.map(x => String(x == null ? '' : x).trim());
+      if (!/^\+?\d[\d ()-]{5,18}\d$/.test(m) || m.replace(/\D/g, '').length < 8) throw new Error('Item ' + (i + 1) + ': the mobile number is not valid');
+      if (!/^[^\s@,;]+@[^\s@,;]+\.[A-Za-z]{2,}$/.test(e)) throw new Error('Item ' + (i + 1) + ': the email is not valid');
+      contact[c.toUpperCase()] = { mobile: m, email: e };
+      return c;
+    });
+  }
+  const codes = [...new Set(list.map(c => String(c).trim().toUpperCase()))];
+  if (!codes.length || codes.length > 250 || codes.some(c => !/^S{1,2}\d{6}$/.test(c))) throw new Error('TEXT must list 1 to 250 ERP supplier codes, such as ["S001295"]');
   const linked = Object.fromEntries(d1('SELECT code, supplier, jid FROM supplier_groups WHERE code IN (' + codes.map(sql).join(', ') + ')').map(r => [r.code, r]));
   const ERP = 'https://xpertpack.frappe.cloud/api/resource/Supplier';
   const headers = { Authorization: 'token ' + token, 'Content-Type': 'application/json', Accept: 'application/json' };
   const tail = jid => '…' + String(jid).replace(/@g\.us$/, '').slice(-4);
+  const digits = s => String(s || '').replace(/\D/g, '');
   const results = [];
   for (const code of codes) {
     const g = linked[code];
     if (!g) { results.push({ code, result: 'not linked on the dashboard' }); continue; }
-    // The supplier's ERP record: by its full name, else the one supplier whose name ends in the code.
-    let name = g.supplier, doc = null;
-    const res = await fetch(ERP + '/' + encodeURIComponent(name), { headers });
-    if (res.ok) doc = (await res.json()).data;
-    else {
-      const q = await fetch(ERP + '?fields=' + encodeURIComponent('["name"]') + '&filters=' + encodeURIComponent(JSON.stringify([['name', 'like', '%' + code]])) +
-        '&limit_page_length=3', { headers });
-      const hits = q.ok ? (await q.json()).data || [] : [];
-      if (hits.length === 1) {
-        name = hits[0].name;
-        const again = await fetch(ERP + '/' + encodeURIComponent(name), { headers });
-        if (again.ok) doc = (await again.json()).data;
+    try {
+      // The supplier's ERP record: by its full name, else the one supplier whose name ends in the code.
+      let name = g.supplier, doc = null;
+      const res = await fetch(ERP + '/' + encodeURIComponent(name), { headers });
+      if (res.ok) doc = (await res.json()).data;
+      else {
+        const q = await fetch(ERP + '?fields=' + encodeURIComponent('["name"]') + '&filters=' + encodeURIComponent(JSON.stringify([['name', 'like', '%' + code]])) +
+          '&limit_page_length=3', { headers });
+        const hits = q.ok ? (await q.json()).data || [] : [];
+        if (hits.length === 1) {
+          name = hits[0].name;
+          const again = await fetch(ERP + '/' + encodeURIComponent(name), { headers });
+          if (again.ok) doc = (await again.json()).data;
+        }
+        if (!doc) { results.push({ code, result: hits.length > 1 ? 'more than one ERP supplier ends in this code' : 'not found in ERP' }); continue; }
       }
-      if (!doc) { results.push({ code, result: hits.length > 1 ? 'more than one ERP supplier ends in this code' : 'not found in ERP' }); continue; }
-    }
-    const old = String(doc.custom_whatsapp_jid || '').trim();
-    const was = !old ? 'empty' : old === g.jid ? 'same' : /@g\.us$/.test(old) ? 'another group' : old.replace(/\D/g, '').length >= 10 ? 'a phone number' : 'a placeholder';
-    const row = { code, was, jid: tail(g.jid) };
-    if (was === 'same') row.result = 'already set';
-    else if (was === 'another group' || was === 'a phone number') row.result = 'left alone';
-    else if (mode === 'check') row.result = 'would set';
-    else {
-      const put = await fetch(ERP + '/' + encodeURIComponent(name), { method: 'PUT', headers, body: JSON.stringify({ custom_whatsapp_jid: g.jid }) });
-      const text = await put.text();
-      if (put.ok) {
-        let now = '';
-        try { now = String((JSON.parse(text).data || {}).custom_whatsapp_jid || ''); } catch (e) { now = ''; }
-        row.result = now === g.jid ? 'set' : 'saved, but ERP shows another value';
-      } else {
-        // ERP's message names the supplier ("[Supplier, <name>]: mobile_no, email_id") and the log is public, so only the
-        // error type and, for a missing mandatory field, the field names are kept.
-        let why = text;
-        try { const j = JSON.parse(text); why = j.exception || j._server_messages || j.message || text; } catch (e) { why = text; }
-        why = String(why).replace(/<[^>]*>/g, '').replace(/\s+/g, ' ');
-        const type = (why.match(/frappe\.exceptions\.(\w+)/) || [])[1] || 'error';
-        const fields = (why.match(/\]:\s*([a-z0-9_]+(?:\s*,\s*[a-z0-9_]+)*)\s*$/) || [])[1] || '';
-        row.result = 'refused (' + put.status + '): ' + type + (fields ? ' (' + fields.replace(/\s+/g, '') + ')' : '');
+      const old = String(doc.custom_whatsapp_jid || '').trim();
+      const was = !old ? 'empty' : old === g.jid ? 'same' : /@g\.us$/.test(old) ? 'another group' : old.replace(/\D/g, '').length >= 10 ? 'a phone number' : 'a placeholder';
+      const row = { code, was, jid: tail(g.jid) };
+      const body = {};
+      if (was === 'empty' || was === 'a placeholder') body.custom_whatsapp_jid = g.jid;
+      if (mode === 'contact' && 'custom_whatsapp_jid' in body) {
+        if (!String(doc.mobile_no || '').trim()) body.mobile_no = contact[code].mobile;
+        if (!String(doc.email_id || '').trim()) body.email_id = contact[code].email;
       }
-      await new Promise(r => setTimeout(r, 500));
+      const set = Object.keys(body).map(k => ({ custom_whatsapp_jid: 'jid', mobile_no: 'mobile', email_id: 'email' })[k]);
+      if (was === 'same') row.result = 'already set';
+      else if (was === 'another group' || was === 'a phone number') row.result = 'left alone';
+      else if (mode === 'check') row.result = 'would set';
+      else {
+        row.set = set;
+        const put = await fetch(ERP + '/' + encodeURIComponent(name), { method: 'PUT', headers, body: JSON.stringify(body) });
+        const text = await put.text();
+        if (put.ok) {
+          let now = {};
+          try { now = JSON.parse(text).data || {}; } catch (e) { now = {}; }
+          const ok = String(now.custom_whatsapp_jid || '') === g.jid &&
+            (!body.mobile_no || digits(now.mobile_no) === digits(body.mobile_no)) &&
+            (!body.email_id || String(now.email_id || '').toLowerCase() === body.email_id.toLowerCase());
+          row.result = ok ? 'set' : 'saved, but ERP shows another value';
+          if (mode === 'contact') row.primaryContact = !!now.supplier_primary_contact;
+        } else {
+          // ERP's message names the supplier ("[Supplier, <name>]: mobile_no, email_id") and the log is public, so only the
+          // error type and, for a missing mandatory field, the field names are kept.
+          let why = text;
+          try { const j = JSON.parse(text); why = j.exception || j._server_messages || j.message || text; } catch (e) { why = text; }
+          why = String(why).replace(/<[^>]*>/g, '').replace(/\s+/g, ' ');
+          const type = (why.match(/frappe\.exceptions\.(\w+)/) || [])[1] || 'error';
+          const fields = (why.match(/\]:\s*([a-z0-9_]+(?:\s*,\s*[a-z0-9_]+)*)\s*$/) || [])[1] || '';
+          row.result = 'refused (' + put.status + '): ' + type + (fields ? ' (' + fields.replace(/\s+/g, '') + ')' : '');
+        }
+        await new Promise(r => setTimeout(r, 500));
+      }
+      results.push(row);
+    } catch (e) {
+      // A dropped connection to ERP stops only this supplier; running the same list again skips the ones already set.
+      results.push({ code, result: 'ERP did not answer; run again' });
     }
-    results.push(row);
   }
   console.log('ERPJID_JSON ' + JSON.stringify(results));
 } else if (ACTION === 'wagroups') {

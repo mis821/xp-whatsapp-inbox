@@ -705,9 +705,14 @@ if (ACTION === 'list') {
         try { now = String((JSON.parse(text).data || {}).custom_whatsapp_jid || ''); } catch (e) { now = ''; }
         row.result = now === g.jid ? 'set' : 'saved, but ERP shows another value';
       } else {
+        // ERP's message names the supplier ("[Supplier, <name>]: mobile_no, email_id") and the log is public, so only the
+        // error type and, for a missing mandatory field, the field names are kept.
         let why = text;
         try { const j = JSON.parse(text); why = j.exception || j._server_messages || j.message || text; } catch (e) { why = text; }
-        row.result = 'refused (' + put.status + '): ' + String(why).replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').slice(0, 160);
+        why = String(why).replace(/<[^>]*>/g, '').replace(/\s+/g, ' ');
+        const type = (why.match(/frappe\.exceptions\.(\w+)/) || [])[1] || 'error';
+        const fields = (why.match(/\]:\s*([a-z0-9_]+(?:\s*,\s*[a-z0-9_]+)*)\s*$/) || [])[1] || '';
+        row.result = 'refused (' + put.status + '): ' + type + (fields ? ' (' + fields.replace(/\s+/g, '') + ')' : '');
       }
       await new Promise(r => setTimeout(r, 500));
     }

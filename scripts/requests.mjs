@@ -31,6 +31,9 @@
 //   ACTION=sendeach TEXT='{"template":"… {link} …","items":[["<jid>@g.us","https://…"],…]}' [PAUSE=min-max seconds]
 //                                          → a different message to each group ({link} replaced by that group's link), one group
 //                                            every 2-3 minutes by default; the public log shows positions and outcomes only
+//   ACTION=notify TEXT='{"to":"<jid>@g.us","text":"… @919876543210 …","mentions":["919876543210"]}'
+//                                          → one message to one group, @mentioning (tagging) each listed number; the text must
+//                                            contain @<number> for each. TEXT is kept out of the log; the log shows the outcome only.
 //   ACTION=mgmt                            → the 🗂️ Mgmt Tasks the dashboard sees (messages from 8447731710 / 8383076593 in the
 //                                            management group), whether ERP has checked them, and the open POs they mention (read only)
 //   ACTION=groupmsgs GROUP='["name",…]' [TEXT=regex] → the stored messages of the groups whose names contain those words (read only)
@@ -502,6 +505,35 @@ if (ACTION === 'list') {
     if (n < items.length) await pause((min + Math.random() * (max - min)) * 1000);
   }
   console.log('SENDEACH_JSON ' + JSON.stringify({ ok, failed }));
+} else if (ACTION === 'notify') {
+  // One message to one group, tagging people in it (e.g. a daily reminder to a colleague in a team group).
+  // TEXT='{"to":"<jid>@g.us","text":"… @919876543210 …","mentions":["919876543210"]}'. The workflow keeps TEXT out of
+  // this step's env and masks it; this log shows only the outcome, never the group, a number or the text (public repository).
+  const { readFileSync } = await import('node:fs');
+  let raw = process.env.TEXT || '';
+  if (!raw && process.env.GITHUB_EVENT_PATH) raw = String((JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')).inputs || {}).text || '');
+  let spec;
+  try { spec = JSON.parse(raw); } catch (e) { throw new Error('TEXT must be JSON: {"to","text","mentions"}'); }
+  const to = String(spec.to || '').trim();
+  const text = String(spec.text || '').trim();
+  const mentions = [...new Set((Array.isArray(spec.mentions) ? spec.mentions : []).map(m => String(m).replace(/\D/g, '')))];
+  if (!/^[\d-]+@g\.us$/.test(to)) throw new Error('"to" must be a group JID');
+  if (!text || text.length > 4000) throw new Error('"text" must be 1 to 4000 characters');
+  if (mentions.some(m => !/^\d{10,15}$/.test(m))) throw new Error('Each mention must be a phone number with country code');
+  if (mentions.some(m => !text.includes('@' + m))) throw new Error('The text must contain @<number> for each mention, or WhatsApp does not show the tag');
+  // WaSender: mentions are the members' JIDs; the @number in the text is what WhatsApp shows as the tag.
+  const payload = mentions.length ? { to, text, mentions: mentions.map(m => m + '@s.whatsapp.net') } : { to, text };
+  const scrub = s => String(s).replace(/https?:\/\/\S+/g, '<link>').replace(/\S+@\S+/g, '<id>').replace(/\d{7,}/g, '<id>').slice(0, 160);
+  for (let attempt = 0; ; attempt++) {
+    try { await wa('POST', '/send-message', payload); break; }
+    catch (e) {
+      // WaSender's account protection allows one message every 5 seconds; wait and try again when it says so.
+      if (/ 429:/.test(e.message) && attempt < 4) { await new Promise(r => setTimeout(r, 8000)); continue; }
+      console.log('NOTIFY_JSON ' + JSON.stringify({ ok: false, error: scrub(e.message) }));
+      throw new Error('The message was not sent: ' + scrub(e.message));
+    }
+  }
+  console.log('NOTIFY_JSON ' + JSON.stringify({ ok: true, mentions: mentions.length, chars: text.length }));
 } else if (ACTION === 'greet') {
   const from = Math.min(...GREETINGS.map(g => g.from)), until = Math.max(...GREETINGS.map(g => g.until));
   const rows = d1(`SELECT id, t, chat, is_group, from_me, sender_phone, sender_name, text FROM messages WHERE is_group = 0 AND from_me = 0 AND t >= ${from} AND t < ${until} AND IFNULL(text, '') <> '' ORDER BY t`);
